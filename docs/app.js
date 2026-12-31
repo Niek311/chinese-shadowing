@@ -16,6 +16,7 @@ let dictationInputMode = "hanzi"; // hanzi | pinyin
 let dictationHintCount = 0;
 let dictErrorCount = 0;
 let dictReplayCount = 0;
+let showDictHistory = true;
 
 // Voice recorder (pure offline playback comparison)
 let mediaRecorder = null;
@@ -511,7 +512,95 @@ async function openStudio(videoId) {
 
   switchView("studio");
   renderTranscript();
+  renderDictationHistory();
   selectSegment(0, false);
+}
+
+/* ==================== Dictation History Panel (Under Left Player) ==================== */
+function renderDictationHistoryHtml(chars) {
+  if (!Array.isArray(chars) || !chars.length) return "";
+  // Group contiguous ok chars and contiguous wrong chars for super clean inline diff
+  const groups = [];
+  for (const c of chars) {
+    const prev = groups[groups.length - 1];
+    if (prev && prev.ok === c.ok) {
+      prev.items.push(c);
+    } else {
+      groups.push({ ok: c.ok, items: [c] });
+    }
+  }
+  return groups
+    .map((g) => {
+      if (g.ok) {
+        return `<span class="dh-ok">${escapeHtml(g.items.map((x) => x.char).join(""))}</span>`;
+      }
+      const typedStr = g.items.map((x) => x.typed || "_").join("");
+      const rightStr = g.items.map((x) => x.char).join("");
+      return `<span class="dh-wrong" title="Bạn gõ">${escapeHtml(typedStr)}</span><span class="dh-fix" title="Đáp án đúng">${escapeHtml(rightStr)}</span>`;
+    })
+    .join("");
+}
+
+function renderDictationHistory() {
+  const card = $("#dict-history-card");
+  if (!card) return;
+  if (!currentVideo || activeMode !== "dictation") {
+    card.classList.add("hidden");
+    return;
+  }
+  card.classList.remove("hidden");
+
+  const checkedSegs = currentVideo.segments
+    .map((seg, idx) => ({ seg, idx }))
+    .filter(({ seg }) => seg.dictation_log || seg.dictation_done);
+
+  $("#dict-history-count").textContent = String(checkedSegs.length);
+  const listEl = $("#dict-history-list");
+  $("#btn-toggle-dict-history").textContent = showDictHistory ? "Ẩn" : "Hiện";
+
+  if (!showDictHistory) {
+    listEl.classList.add("hidden");
+    return;
+  }
+  listEl.classList.remove("hidden");
+
+  if (!checkedSegs.length) {
+    listEl.innerHTML = `<div style="font-size:0.84rem; color:var(--ink-500); font-weight:700; text-align:center; padding:14px 6px;">Chưa có câu nào được kiểm tra chính tả.</div>`;
+    return;
+  }
+
+  listEl.innerHTML = checkedSegs
+    .map(({ seg, idx }) => {
+      const log = seg.dictation_log;
+      let lineHtml = "";
+      let statusLabel = "";
+      if (log && Array.isArray(log.chars)) {
+        lineHtml = renderDictationHistoryHtml(log.chars);
+        const hasErr = log.chars.some((c) => !c.ok);
+        statusLabel = !hasErr
+          ? `<span style="color:var(--olive);">100%</span>`
+          : seg.dictation_done
+          ? `<span style="color:var(--olive);">Đã sửa đúng</span>`
+          : `<span style="color:var(--terracotta);">Có lỗi</span>`;
+      } else {
+        lineHtml = `<span class="dh-ok">${escapeHtml(seg.text)}</span>`;
+        statusLabel = `<span style="color:var(--olive);">100%</span>`;
+      }
+
+      return `
+      <div class="dh-item ${idx === activeSegIdx ? "active" : ""}" data-dh-idx="${idx}">
+        <div class="dh-meta">
+          <span>Câu #${idx + 1}</span>
+          ${statusLabel}
+        </div>
+        <div class="dh-sentence">${lineHtml}</div>
+      </div>`;
+    })
+    .join("");
+
+  listEl.querySelectorAll(".dh-item").forEach((el) =>
+    el.addEventListener("click", () => selectSegment(Number(el.dataset.dhIdx), true))
+  );
 }
 
 function renderTranscript() {
@@ -573,6 +662,11 @@ function selectSegment(idx, autoPlay = true) {
   $("#dict-result").textContent = "Hãy bắt đầu nghe và gõ lại câu bạn nghe được.";
   const doneCount = currentVideo.segments.filter((s) => s.dictation_done).length;
   $("#dict-progress-text").textContent = `${doneCount} / ${currentVideo.segments.length} câu đã hoàn thành`;
+
+  // Highlight active item in Dictation History
+  if (activeMode === "dictation") {
+    renderDictationHistory();
+  }
 
   if (autoPlay) playCurrentSegment();
 }
@@ -999,10 +1093,21 @@ async function checkDictation() {
     })
   );
 
-  if (allCorrect && !seg.dictation_done) {
+  // Persist dictation attempt diff on the segment (preserve first mistake diff if later corrected)
+  const hadPreviousErrorLog =
+    seg.dictation_log && Array.isArray(seg.dictation_log.chars) && seg.dictation_log.chars.some((c) => !c.ok);
+  if (!hadPreviousErrorLog || !allCorrect) {
+    seg.dictation_log = {
+      chars: charStatus.map((s) => ({ char: s.char, ok: s.ok, typed: s.typed })),
+    };
+  }
+  if (allCorrect) {
     seg.dictation_done = true;
-    StudioDB.updateVideo(currentVideo);
-    renderTranscript();
+  }
+  await StudioDB.updateVideo(currentVideo);
+  renderTranscript();
+  renderDictationHistory();
+  if (allCorrect) {
     const doneCount = currentVideo.segments.filter((s) => s.dictation_done).length;
     $("#dict-progress-text").textContent = `${doneCount} / ${currentVideo.segments.length} câu đã hoàn thành`;
     $("#dict-seg-label").textContent = `Câu ${activeSegIdx + 1} / ${currentVideo.segments.length} · Hoàn thành`;
@@ -1311,9 +1416,16 @@ function bindEvents() {
       $$(".seg-tab").forEach((t) => t.classList.toggle("active", t === tab));
       $("#mode-shadowing").classList.toggle("hidden", activeMode !== "shadowing");
       $("#mode-dictation").classList.toggle("hidden", activeMode !== "dictation");
+      renderDictationHistory();
       selectSegment(activeSegIdx, false);
     })
   );
+
+  // Toggle Dictation History panel
+  $("#btn-toggle-dict-history").addEventListener("click", () => {
+    showDictHistory = !showDictHistory;
+    renderDictationHistory();
+  });
 
   // Recorder
   $("#btn-record").addEventListener("click", toggleRecording);

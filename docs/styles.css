@@ -461,14 +461,18 @@ svg.ico-lg {
   padding: 16px;
 }
 
+.left-col {
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+}
+
 .player-card {
   background: var(--paper-0);
   border: 1.5px solid var(--ink-900);
   box-shadow: var(--shadow);
   border-radius: var(--radius);
   overflow: hidden;
-  position: sticky;
-  top: 74px;
 }
 
 .video-wrapper {
@@ -1001,6 +1005,85 @@ svg.ico-lg {
   border-radius: 4px;
   background: rgba(43, 43, 43, 0.1);
   color: var(--ink-900);
+}
+
+/* ==================== Dictation History Panel ==================== */
+.dict-history-head {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 8px;
+}
+
+.dict-history-list {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  margin-top: 12px;
+  max-height: 430px;
+  overflow-y: auto;
+  padding-right: 4px;
+}
+
+.dh-item {
+  background: var(--paper-white);
+  border: 1.5px solid var(--ink-300);
+  border-radius: 8px;
+  padding: 9px 11px;
+  cursor: pointer;
+  transition: 0.1s;
+}
+
+.dh-item:hover {
+  border-color: var(--ink-900);
+}
+
+.dh-item.active {
+  border-color: var(--ink-900);
+  background: #fff9ef;
+}
+
+.dh-meta {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  font-size: 0.74rem;
+  font-weight: 800;
+  color: var(--ink-500);
+  margin-bottom: 4px;
+}
+
+.dh-sentence {
+  font-size: 1.08rem;
+  font-weight: 700;
+  line-height: 1.65;
+  word-break: break-all;
+}
+
+.dh-ok {
+  color: #3f4b21;
+  background: var(--olive-soft);
+  padding: 1px 3px;
+  border-radius: 4px;
+}
+
+.dh-wrong {
+  color: var(--terracotta);
+  background: var(--terracotta-soft);
+  text-decoration: line-through;
+  padding: 1px 4px;
+  border-radius: 4px;
+  margin-right: 2px;
+}
+
+.dh-fix {
+  color: var(--ink-900);
+  background: #fef0d1;
+  border: 1px solid var(--ink-900);
+  padding: 0 4px;
+  border-radius: 4px;
+  margin-right: 3px;
+  font-weight: 800;
 }
 
 /* ==================== Modals ==================== */
