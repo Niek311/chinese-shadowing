@@ -17,6 +17,8 @@ let dictationHintCount = 0;
 let dictErrorCount = 0;
 let dictReplayCount = 0;
 let showDictHistory = true;
+let dictCtxBefore = 0; // 0..2 sentences before current
+let dictCtxAfter = 0;  // 0..2 sentences after current
 
 // Voice recorder (pure offline playback comparison)
 let mediaRecorder = null;
@@ -626,6 +628,32 @@ function renderTranscript() {
   });
 }
 
+function getActivePlayRange() {
+  if (!currentVideo || !currentVideo.segments.length) {
+    return { startIdx: 0, endIdx: 0, start: 0, end: 0 };
+  }
+  const maxIdx = currentVideo.segments.length - 1;
+  const before = activeMode === "dictation" ? dictCtxBefore : 0;
+  const after = activeMode === "dictation" ? dictCtxAfter : 0;
+  const startIdx = Math.max(0, activeSegIdx - before);
+  const endIdx = Math.min(maxIdx, activeSegIdx + after);
+  return {
+    startIdx,
+    endIdx,
+    start: currentVideo.segments[startIdx].start_time,
+    end: currentVideo.segments[endIdx].end_time,
+  };
+}
+
+function updateCtxRangeLabel() {
+  const el = $("#dict-ctx-range");
+  if (!el || !currentVideo || !currentVideo.segments.length) return;
+  const r = getActivePlayRange();
+  const count = r.endIdx - r.startIdx + 1;
+  el.textContent =
+    count > 1 ? `Câu #${r.startIdx + 1} → #${r.endIdx + 1} (${count} câu)` : "Chỉ câu hiện tại";
+}
+
 function updateSubtitleVisibility() {
   if (!currentVideo || !currentVideo.segments.length) return;
   const seg = currentVideo.segments[activeSegIdx];
@@ -675,6 +703,7 @@ function selectSegment(idx, autoPlay = true) {
   // Highlight active item in Dictation History
   if (activeMode === "dictation") {
     renderDictationHistory();
+    updateCtxRangeLabel();
   }
 
   if (autoPlay) playCurrentSegment();
@@ -683,9 +712,9 @@ function selectSegment(idx, autoPlay = true) {
 function playCurrentSegment(rateOverride = null, countReplay = false) {
   if (!currentVideo || !currentVideo.segments.length) return;
   const player = $("#video-player");
-  const seg = currentVideo.segments[activeSegIdx];
+  const range = getActivePlayRange();
   player.playbackRate = rateOverride ?? Number($("#speed-select").value || 1);
-  player.currentTime = Math.max(0, seg.start_time);
+  player.currentTime = Math.max(0, range.start);
   player.play().catch(() => {});
   if (countReplay || activeMode === "dictation") {
     dictReplayCount++;
@@ -724,11 +753,11 @@ function setupVideoSync() {
     if (dur > 0) scrubber.value = String((t / dur) * 100);
 
     if (!currentVideo || !currentVideo.segments.length) return;
-    const curSeg = currentVideo.segments[activeSegIdx];
+    const range = getActivePlayRange();
 
-    if (curSeg && t >= curSeg.end_time) {
+    if (range.end > 0 && t >= range.end) {
       if (loopSegment) {
-        player.currentTime = curSeg.start_time;
+        player.currentTime = Math.max(0, range.start);
         player.play().catch(() => {});
         return;
       }
@@ -1397,9 +1426,25 @@ function bindEvents() {
     $("#video-player").playbackRate = Number(e.target.value);
   });
 
-  $("#toggle-loop").addEventListener("click", (e) => {
+  const syncLoopChips = () => {
+    $("#toggle-loop").classList.toggle("active", loopSegment);
+    $("#dict-ctx-loop").classList.toggle("active", loopSegment);
+  };
+  $("#toggle-loop").addEventListener("click", () => {
     loopSegment = !loopSegment;
-    e.currentTarget.classList.toggle("active", loopSegment);
+    syncLoopChips();
+  });
+  $("#dict-ctx-loop").addEventListener("click", () => {
+    loopSegment = !loopSegment;
+    syncLoopChips();
+  });
+  $("#dict-ctx-before").addEventListener("change", (e) => {
+    dictCtxBefore = Math.max(0, Math.min(2, Number(e.target.value) || 0));
+    updateCtxRangeLabel();
+  });
+  $("#dict-ctx-after").addEventListener("change", (e) => {
+    dictCtxAfter = Math.max(0, Math.min(2, Number(e.target.value) || 0));
+    updateCtxRangeLabel();
   });
   $("#toggle-autopause").addEventListener("click", () => {
     autoPause = !autoPause;

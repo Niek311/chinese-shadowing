@@ -4,7 +4,7 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>Shadowing &amp; Dictation</title>
-  <link rel="stylesheet" href="./styles.css?v=20" />
+  <link rel="stylesheet" href="./styles.css?v=22" />
   <script src="https://cdn.jsdelivr.net/npm/pinyin-pro@3.26.0/dist/index.js"></script>
 </head>
 <body>
@@ -238,6 +238,29 @@
                     <button class="btn btn-sm" id="dict-reveal-btn">Đáp án</button>
                     <button class="btn btn-sm" id="dict-next-btn">Câu tiếp</button>
                   </div>
+
+                  <!-- Context Window Playback (up to 2 before + current + 2 after = 5 sentences) -->
+                  <div class="ctx-play-bar">
+                    <span style="font-weight:800; color:var(--ink-500);">Nghe kèm:</span>
+                    <label class="ctx-select-lbl">
+                      <span>Trước</span>
+                      <select id="dict-ctx-before" class="ctx-select">
+                        <option value="0" selected>0</option>
+                        <option value="1">1</option>
+                        <option value="2">2</option>
+                      </select>
+                    </label>
+                    <label class="ctx-select-lbl">
+                      <span>Sau</span>
+                      <select id="dict-ctx-after" class="ctx-select">
+                        <option value="0" selected>0</option>
+                        <option value="1">1</option>
+                        <option value="2">2</option>
+                      </select>
+                    </label>
+                    <button class="toggle-chip" id="dict-ctx-loop" title="Lặp liên tục đoạn câu đang chọn">Loop đoạn</button>
+                    <span id="dict-ctx-range" style="font-size:0.76rem; font-weight:800; color:var(--ink-500); margin-left:auto;"></span>
+                  </div>
                 </div>
 
                 <div class="stat-row">
@@ -410,6 +433,6 @@
     </div>
   </div>
 
-  <script type="module" src="./app.js?v=21"></script>
+  <script type="module" src="./app.js?v=22"></script>
 </body>
 </html>
