@@ -221,11 +221,8 @@ async function loadManggoVocab() {
   return false;
 }
 
-function analyzeSentenceVocab(text) {
-  if (!manggoVocabLoaded || !Object.keys(manggoVocab).length) return [];
+function tokenizeWithDict(text) {
   const hasDictWord = (w) => Boolean(manggoVocab[w] || hsk3Map[w]);
-
-  // Split into contiguous CJK runs, then apply dictionary-guided longest-match (HSK 3.0 + manggoVocab)
   const runs = String(text || "").match(/[\u4e00-\u9fff]+/g) || [];
   const tokens = [];
 
@@ -246,11 +243,9 @@ function analyzeSentenceVocab(text) {
         tokens.push(matched);
         i += Array.from(matched).length;
       } else {
-        // Fallback to Intl.Segmenter for unknown multi-char words, or single char if in dict
         const rest = chars.slice(i).join("");
         const segWords = segmentChineseWords(rest);
         const firstSeg = segWords[0] || chars[i];
-        // If Intl.Segmenter returned a 2+ char token whose prefix is in dict, take single char instead
         if (firstSeg.length >= 2 && hasDictWord(chars[i]) && !hasDictWord(firstSeg)) {
           tokens.push(chars[i]);
           i += 1;
@@ -261,6 +256,12 @@ function analyzeSentenceVocab(text) {
       }
     }
   }
+  return tokens;
+}
+
+function analyzeSentenceVocab(text) {
+  if (!manggoVocabLoaded || !Object.keys(manggoVocab).length) return [];
+  const tokens = tokenizeWithDict(text);
 
   const items = [];
   const seenInSentence = new Set();
@@ -950,59 +951,20 @@ async function checkDictation() {
       .join("");
   }
 
-  // Group wrong characters into real Chinese words / phrases using Intl.Segmenter
+  // Extract wrong words using the exact same dictionary-guided segmentation (HSK 3.0 + vocabulary-counter.json)
   const wrongPhrases = [];
   if (correctCount < refCjk.length) {
-    let rawWords = [];
-    if (typeof Intl !== "undefined" && Intl.Segmenter) {
-      const segm = new Intl.Segmenter("zh-CN", { granularity: "word" });
-      rawWords = Array.from(segm.segment(seg.text)).map((s) => s.segment);
-    } else {
-      rawWords = [seg.text];
-    }
-
+    const dictTokens = tokenizeWithDict(seg.text);
+    const seenWrong = new Set();
     let cjkCursor = 0;
-    const wordSpans = [];
-    for (const w of rawWords) {
-      const cjkInWord = Array.from(w).filter((c) => /[\u4e00-\u9fff]/.test(c));
-      if (!cjkInWord.length) continue;
-      const start = cjkCursor;
-      const end = cjkCursor + cjkInWord.length;
-      cjkCursor = end;
-      let slice = charStatus.slice(start, end);
-      const wrongCountInWord = slice.filter((s) => !s.ok).length;
-      if (wrongCountInWord > 0) {
-        // Trim leading/trailing already-correct chars (e.g., "世界上" with only "世界" wrong -> "世界")
-        if (wrongCountInWord >= 2) {
-          while (slice.length > 1 && slice[0].ok) slice = slice.slice(1);
-          while (slice.length > 1 && slice[slice.length - 1].ok) slice = slice.slice(0, -1);
-        } else if (slice.length > 2) {
-          while (slice.length > 2 && slice[slice.length - 1].ok) slice = slice.slice(0, -1);
-          while (slice.length > 2 && slice[0].ok) slice = slice.slice(1);
-        }
-        wordSpans.push({
-          word: slice.map((s) => s.char).join(""),
-          slice,
-          hasWrong: true,
-        });
-      } else {
-        wordSpans.push({ word: cjkInWord.join(""), slice, hasWrong: false });
-      }
-    }
 
-    // Merge consecutive wrong word spans into natural phrases (up to 6 chars)
-    let curGroup = null;
-    for (const span of wordSpans) {
-      if (span.hasWrong) {
-        if (curGroup && curGroup.word.length + span.word.length <= 6) {
-          curGroup.word += span.word;
-          curGroup.slice.push(...span.slice);
-        } else {
-          curGroup = { word: span.word, slice: [...span.slice] };
-          wrongPhrases.push(curGroup);
-        }
-      } else {
-        curGroup = null;
+    for (const w of dictTokens) {
+      const len = Array.from(w).length;
+      const slice = charStatus.slice(cjkCursor, cjkCursor + len);
+      cjkCursor += len;
+      if (slice.some((s) => !s.ok) && !seenWrong.has(w)) {
+        seenWrong.add(w);
+        wrongPhrases.push({ word: w, slice });
       }
     }
   }
@@ -1527,7 +1489,7 @@ function bindEvents() {
   $("#dict-reveal-btn").addEventListener("click", () => {
     if (!currentVideo) return;
     const seg = currentVideo.segments[activeSegIdx];
-    const words = segmentChineseWords(seg.text);
+    const words = Array.from(new Set(tokenizeWithDict(seg.text)));
     const vocabStripHtml = renderVocabMatchStrip(seg.text);
     const resultEl = $("#dict-result");
     resultEl.innerHTML = `
