@@ -626,6 +626,15 @@ function renderTranscript() {
   });
 }
 
+function updateSubtitleVisibility() {
+  if (!currentVideo || !currentVideo.segments.length) return;
+  const seg = currentVideo.segments[activeSegIdx];
+  const hideSubInDict = activeMode === "dictation";
+  $("#live-pinyin").textContent = !hideSubInDict && showPinyin ? seg.pinyin : "";
+  $("#live-vi").textContent = showVi ? seg.translation || "" : "";
+  $("#dict-vi-hint").textContent = showVi && seg.translation ? `Nghĩa gợi ý: ${seg.translation}` : "";
+}
+
 function selectSegment(idx, autoPlay = true) {
   if (!currentVideo || !currentVideo.segments.length) return;
   activeSegIdx = Math.max(0, Math.min(idx, currentVideo.segments.length - 1));
@@ -1400,13 +1409,13 @@ function bindEvents() {
     showPinyin = !showPinyin;
     e.currentTarget.classList.toggle("active", showPinyin);
     renderTranscript();
-    selectSegment(activeSegIdx, false);
+    updateSubtitleVisibility();
   });
   $("#toggle-vi").addEventListener("click", (e) => {
     showVi = !showVi;
     e.currentTarget.classList.toggle("active", showVi);
     renderTranscript();
-    selectSegment(activeSegIdx, false);
+    updateSubtitleVisibility();
   });
 
   // Mode switcher
