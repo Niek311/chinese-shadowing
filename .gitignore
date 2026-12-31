@@ -1,0 +1,8 @@
+.venv/
+__pycache__/
+*.pyc
+data/uploads/*
+data/studio.db
+data/dict/cedict_ts.u8
+.DS_Store
+Thumbs.db

@@ -1,0 +1,1517 @@
+import { StudioDB } from "./db-idb.js?v=19";
+
+/* ==================== State ==================== */
+let currentVideo = null;
+let currentMediaUrl = null;
+let activeSegIdx = 0;
+let activeMode = "shadowing"; // shadowing | dictation
+let showPinyin = true;
+let showVi = true;
+let loopSegment = false;
+let autoPause = false;
+let videoHidden = false;
+
+// Dictation state
+let dictationInputMode = "hanzi"; // hanzi | pinyin
+let dictationHintCount = 0;
+let dictErrorCount = 0;
+let dictReplayCount = 0;
+
+// Voice recorder (pure offline playback comparison)
+let mediaRecorder = null;
+let recordedChunks = [];
+let recordedUrl = null;
+let isRecording = false;
+
+// Connected Manggo vocabulary-counter.json + HSK 3.0
+let manggoVocab = {};
+let hsk3Map = {};
+let manggoVocabLoaded = false;
+let manggoServerConnected = false;
+const MANGGO_LS_KEY = "manggo_vocab_cache_v1";
+
+/* ==================== Helpers ==================== */
+const $ = (sel) => document.querySelector(sel);
+const $$ = (sel) => Array.from(document.querySelectorAll(sel));
+
+function formatTime(sec) {
+  const s = Math.max(0, Math.floor(sec || 0));
+  const m = Math.floor(s / 60);
+  const r = s % 60;
+  return `${m}:${String(r).padStart(2, "0")}`;
+}
+
+function escapeHtml(str) {
+  return String(str || "")
+    .replace(/&/g, "&amp;")
+    .replace(/</g, "&lt;")
+    .replace(/>/g, "&gt;")
+    .replace(/"/g, "&quot;");
+}
+
+function getPinyin(text, withTone = true) {
+  if (!text) return "";
+  if (window.pinyinPro && typeof window.pinyinPro.pinyin === "function") {
+    return window.pinyinPro.pinyin(text, {
+      toneType: withTone ? "symbol" : "none",
+      nonZh: "consecutive",
+    });
+  }
+  return "";
+}
+
+function speakChinese(text) {
+  if (!("speechSynthesis" in window) || !text) return;
+  window.speechSynthesis.cancel();
+  const u = new SpeechSynthesisUtterance(text);
+  u.lang = "zh-CN";
+  u.rate = 0.9;
+  window.speechSynthesis.speak(u);
+}
+
+/* ==================== Manggo vocabulary-counter.json & HSK 3.0 ==================== */
+let savedVocabHandle = null;
+
+function updateVocabBadge(customText = null) {
+  const count = Object.keys(manggoVocab).length;
+  const label = $("#vocab-sync-label");
+  const refreshBtn = $("#btn-refresh-vocab");
+  if (label) {
+    label.textContent = customText || (count > 0 ? `Từ vựng: ${count}` : "Chọn file vocabulary");
+  }
+  if (refreshBtn) {
+    refreshBtn.classList.toggle("hidden", !savedVocabHandle && !manggoServerConnected);
+  }
+}
+
+function applyParsedVocabJson(rawText, persistCache = true) {
+  const clean = String(rawText || "").replace(/^\uFEFF/, "");
+  const parsed = JSON.parse(clean);
+  const vocab = parsed.vocabulary || parsed;
+  if (!vocab || typeof vocab !== "object") {
+    throw new Error("File JSON không đúng định dạng vocabulary-counter.json.");
+  }
+  manggoVocab = vocab;
+  manggoVocabLoaded = true;
+  if (persistCache) {
+    try {
+      localStorage.setItem(MANGGO_LS_KEY, JSON.stringify(vocab));
+    } catch {}
+  }
+  updateVocabBadge();
+  if (currentVideo) selectSegment(activeSegIdx, false);
+}
+
+async function loadStaticHsk3() {
+  if (Object.keys(hsk3Map).length > 0) return;
+  try {
+    const resp = await fetch("./data/hsk3.json");
+    if (resp.ok) {
+      hsk3Map = await resp.json();
+      if (currentVideo) selectSegment(activeSegIdx, false);
+    }
+  } catch {}
+}
+
+async function readFromFileHandle(handle, requestPerm = false) {
+  if (!handle) return false;
+  try {
+    const opts = { mode: "read" };
+    let perm = await handle.queryPermission(opts);
+    if (perm !== "granted" && requestPerm) {
+      perm = await handle.requestPermission(opts);
+    }
+    if (perm !== "granted") return false;
+    const file = await handle.getFile();
+    applyParsedVocabJson(await file.text(), true);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+async function pickVocabularyFile() {
+  if (typeof window.showOpenFilePicker === "function") {
+    try {
+      const [handle] = await window.showOpenFilePicker({
+        multiple: false,
+        types: [
+          {
+            description: "Vocabulary JSON (vocabulary-counter.json)",
+            accept: { "application/json": [".json"] },
+          },
+        ],
+      });
+      if (!handle) return;
+      savedVocabHandle = handle;
+      await StudioDB.saveVocabFileHandle(handle).catch(() => {});
+      await readFromFileHandle(handle, true);
+      return;
+    } catch (err) {
+      if (err?.name === "AbortError") return;
+    }
+  }
+  // Fallback for Firefox / Safari / Mobile
+  $("#manggo-json-input").click();
+}
+
+async function refreshVocabularyFile() {
+  if (savedVocabHandle) {
+    const ok = await readFromFileHandle(savedVocabHandle, true);
+    if (ok) {
+      updateVocabBadge("Đã cập nhật");
+      setTimeout(() => updateVocabBadge(), 1000);
+      return;
+    }
+  }
+  if (manggoServerConnected) {
+    const ok = await loadManggoVocab();
+    if (ok) {
+      updateVocabBadge("Đã cập nhật");
+      setTimeout(() => updateVocabBadge(), 1000);
+      return;
+    }
+  }
+  pickVocabularyFile();
+}
+
+async function loadManggoVocab() {
+  // Always load bundled static HSK 3.0 data (works on GitHub Pages offline!)
+  loadStaticHsk3();
+
+  // 1. Try local FastAPI backend if running on localhost
+  try {
+    const resp = await fetch("/api/manggo-vocab");
+    if (resp.ok) {
+      const data = await resp.json();
+      if (data.hsk && Object.keys(data.hsk).length) hsk3Map = data.hsk;
+      if (data.connected && data.vocabulary) {
+        manggoVocab = data.vocabulary;
+        manggoVocabLoaded = true;
+        manggoServerConnected = true;
+        updateVocabBadge();
+        if (currentVideo) selectSegment(activeSegIdx, false);
+        return true;
+      }
+    }
+  } catch {}
+
+  // 2. Try saved FileSystemFileHandle (GitHub Pages on Chrome/Edge)
+  try {
+    savedVocabHandle = await StudioDB.getVocabFileHandle();
+    if (savedVocabHandle) {
+      const ok = await readFromFileHandle(savedVocabHandle, false);
+      if (ok) return true;
+    }
+  } catch {}
+
+  // 3. Fallback to cached vocabulary in localStorage
+  try {
+    const cached = localStorage.getItem(MANGGO_LS_KEY);
+    if (cached) {
+      applyParsedVocabJson(cached, false);
+      return true;
+    }
+  } catch {}
+
+  updateVocabBadge();
+  return false;
+}
+
+function analyzeSentenceVocab(text) {
+  if (!manggoVocabLoaded || !Object.keys(manggoVocab).length) return [];
+  const hasDictWord = (w) => Boolean(manggoVocab[w] || hsk3Map[w]);
+
+  // Split into contiguous CJK runs, then apply dictionary-guided longest-match (HSK 3.0 + manggoVocab)
+  const runs = String(text || "").match(/[\u4e00-\u9fff]+/g) || [];
+  const tokens = [];
+
+  for (const run of runs) {
+    const chars = Array.from(run);
+    let i = 0;
+    while (i < chars.length) {
+      let matched = null;
+      const maxLen = Math.min(4, chars.length - i);
+      for (let len = maxLen; len >= 2; len--) {
+        const cand = chars.slice(i, i + len).join("");
+        if (hasDictWord(cand)) {
+          matched = cand;
+          break;
+        }
+      }
+      if (matched) {
+        tokens.push(matched);
+        i += Array.from(matched).length;
+      } else {
+        // Fallback to Intl.Segmenter for unknown multi-char words, or single char if in dict
+        const rest = chars.slice(i).join("");
+        const segWords = segmentChineseWords(rest);
+        const firstSeg = segWords[0] || chars[i];
+        // If Intl.Segmenter returned a 2+ char token whose prefix is in dict, take single char instead
+        if (firstSeg.length >= 2 && hasDictWord(chars[i]) && !hasDictWord(firstSeg)) {
+          tokens.push(chars[i]);
+          i += 1;
+        } else {
+          tokens.push(firstSeg);
+          i += Array.from(firstSeg).length;
+        }
+      }
+    }
+  }
+
+  const items = [];
+  const seenInSentence = new Set();
+  for (const word of tokens) {
+    if (!word || seenInSentence.has(word)) continue;
+    seenInSentence.add(word);
+
+    const entry = manggoVocab[word] || null;
+    const hsk = hsk3Map[word] || entry?.hsk || "";
+    items.push({
+      word,
+      seen: !!entry,
+      count: entry?.count || 0,
+      hsk: hsk && hsk !== "Non-HSK" ? hsk : "",
+      pinyin: entry?.pinyin || getPinyin(word, true),
+      han_viet: entry?.han_viet || "",
+      meaning: entry?.meaning || "",
+    });
+  }
+  return items;
+}
+
+function renderVocabMatchStrip(text) {
+  const items = analyzeSentenceVocab(text);
+  if (!items.length) return "";
+  const seenCount = items.filter((it) => it.seen).length;
+  const newCount = items.length - seenCount;
+
+  return `
+    <div class="vocab-match-box">
+      <div class="vocab-match-title">Từ vựng trong câu · Đã gặp: ${seenCount} · Từ mới: ${newCount}</div>
+      <div class="vocab-match-list">
+        ${items
+          .map((it) => {
+            const tip = [
+              it.hsk,
+              it.pinyin,
+              it.han_viet ? `[${it.han_viet.toUpperCase()}]` : "",
+              it.meaning,
+            ]
+              .filter(Boolean)
+              .join(" · ");
+            const hskHtml = it.hsk
+              ? `<span class="vchip-hsk">${escapeHtml(it.hsk)}</span>`
+              : "";
+            if (it.seen) {
+              return `<span class="vchip seen" title="${escapeHtml(tip)}">
+                <span>${escapeHtml(it.word)}</span>
+                ${hskHtml}
+                <span class="vchip-tag">Đã gặp ×${it.count}</span>
+              </span>`;
+            }
+            return `<span class="vchip new-word" title="${escapeHtml(tip || it.pinyin)}">
+              <span>${escapeHtml(it.word)}</span>
+              ${hskHtml}
+              <span class="vchip-tag">Từ mới</span>
+            </span>`;
+          })
+          .join("")}
+      </div>
+    </div>`;
+}
+
+/* ==================== SRT / VTT Parser & Alignment ==================== */
+function parseSrtOrVtt(content) {
+  const text = (content || "").replace(/\r\n/g, "\n").replace(/^\uFEFF/, "").trim();
+  const body = text.startsWith("WEBVTT") ? text.split("\n").slice(1).join("\n") : text;
+  const blocks = body.split(/\n\s*\n/);
+  const timeRe =
+    /(\d{1,2}:)?(\d{2}):(\d{2})[,.](\d{3})\s*-->\s*(\d{1,2}:)?(\d{2}):(\d{2})[,.](\d{3})/;
+
+  const toSec = (h, m, s, ms) =>
+    (h ? parseInt(h, 10) : 0) * 3600 +
+    parseInt(m, 10) * 60 +
+    parseInt(s, 10) +
+    parseInt(ms, 10) / 1000;
+
+  const segments = [];
+  for (const block of blocks) {
+    const lines = block.split("\n").map((l) => l.trim()).filter(Boolean);
+    const tIdx = lines.findIndex((l) => timeRe.test(l));
+    if (tIdx === -1) continue;
+    const m = lines[tIdx].match(timeRe);
+    const lineText = lines
+      .slice(tIdx + 1)
+      .join(" ")
+      .replace(/<[^>]+>/g, "")
+      .trim();
+    if (!lineText) continue;
+    segments.push({
+      start_time: Number(toSec(m[1], m[2], m[3], m[4]).toFixed(2)),
+      end_time: Number(toSec(m[5], m[6], m[7], m[8]).toFixed(2)),
+      text: lineText,
+    });
+  }
+  return segments;
+}
+
+function alignZhAndVi(zhSegs, viSegs) {
+  if (!viSegs || !viSegs.length) {
+    return zhSegs.map((s, idx) => ({
+      id: idx + 1,
+      idx,
+      start_time: s.start_time,
+      end_time: s.end_time,
+      text: s.text,
+      pinyin: getPinyin(s.text, true),
+      translation: "",
+      dictation_done: false,
+    }));
+  }
+
+  return zhSegs.map((s, idx) => {
+    const tol = 0.35;
+    const overlapping = viSegs.filter((v) => {
+      const mid = (v.start_time + v.end_time) / 2;
+      const overlap = Math.min(s.end_time, v.end_time) - Math.max(s.start_time, v.start_time);
+      return overlap > 0.15 || (mid >= s.start_time - tol && mid <= s.end_time + tol);
+    });
+
+    let viText = overlapping.map((v) => v.text).join(" ").trim();
+    if (!viText && viSegs.length === zhSegs.length) {
+      viText = viSegs[idx].text;
+    }
+
+    return {
+      id: idx + 1,
+      idx,
+      start_time: s.start_time,
+      end_time: s.end_time,
+      text: s.text,
+      pinyin: getPinyin(s.text, true),
+      translation: viText,
+      dictation_done: false,
+    };
+  });
+}
+
+/* ==================== Navigation ==================== */
+function switchView(viewName) {
+  $$(".view").forEach((v) => v.classList.remove("active"));
+  $(`#view-${viewName}`).classList.add("active");
+  $$(".side-btn[data-view]").forEach((b) =>
+    b.classList.toggle("active", b.dataset.view === viewName)
+  );
+  if (viewName === "library") renderLibrary();
+  if (viewName === "mistakes") renderMistakes();
+}
+
+/* ==================== Library View ==================== */
+async function renderLibrary() {
+  const videos = await StudioDB.listVideos();
+  const grid = $("#video-grid");
+  const empty = $("#library-empty");
+
+  if (!videos.length) {
+    grid.innerHTML = "";
+    empty.classList.remove("hidden");
+    return;
+  }
+  empty.classList.add("hidden");
+
+  grid.innerHTML = videos
+    .map((v) => {
+      const total = v.segments?.length || 0;
+      const done = (v.segments || []).filter((s) => s.dictation_done).length;
+      const pct = total ? Math.round((done / total) * 100) : 0;
+
+      return `
+      <div class="video-card" data-vid="${v.id}">
+        <div class="video-card-head">
+          <h3 class="video-card-title">${escapeHtml(v.title)}</h3>
+          <span class="tag-badge">${total} câu</span>
+        </div>
+        <div class="video-meta">
+          <span>
+            <svg class="ico" style="width:14px;height:14px;" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><polyline points="12 7 12 12 15 15"/></svg>
+            ${formatTime(v.duration)}
+          </span>
+          <span>Chính tả: ${done}/${total}</span>
+        </div>
+        <div class="progress-bar-wrap">
+          <div class="progress-bar-fill" style="width:${pct}%"></div>
+        </div>
+        <div style="display:flex; gap:8px; margin-top:2px;">
+          <button class="btn btn-primary btn-sm" style="flex:1; justify-content:center;" data-open-vid="${v.id}">Bắt đầu luyện</button>
+          <button class="btn btn-sm" data-rename-vid="${v.id}" title="Đổi tên video">
+            <svg class="ico" viewBox="0 0 24 24"><path d="M12 20h9"/><path d="M16.5 3.5a2.12 2.12 0 0 1 3 3L7 19l-4 1 1-4Z"/></svg>
+          </button>
+          <button class="btn btn-danger btn-sm" data-del-vid="${v.id}" title="Xóa video">
+            <svg class="ico" viewBox="0 0 24 24"><polyline points="3 6 5 6 21 6"/><path d="M19 6l-1 14a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2L5 6"/><path d="M10 11v6M14 11v6"/></svg>
+          </button>
+        </div>
+      </div>`;
+    })
+    .join("");
+
+  grid.querySelectorAll("[data-open-vid]").forEach((btn) =>
+    btn.addEventListener("click", () => openStudio(btn.dataset.openVid))
+  );
+  grid.querySelectorAll("[data-rename-vid]").forEach((btn) =>
+    btn.addEventListener("click", async () => {
+      const vid = await StudioDB.getVideo(btn.dataset.renameVid);
+      if (!vid) return;
+      const input = $("#rename-video-input");
+      input.value = vid.title || "";
+      input.dataset.vidId = vid.id;
+      $("#modal-rename-video").classList.add("open");
+      input.focus();
+      input.select();
+    })
+  );
+  grid.querySelectorAll("[data-del-vid]").forEach((btn) =>
+    btn.addEventListener("click", async () => {
+      if (!confirm("Xóa bài video này khỏi thư viện?")) return;
+      await StudioDB.deleteVideo(btn.dataset.delVid);
+      if (currentVideo?.id === btn.dataset.delVid) {
+        currentVideo = null;
+        $("#studio-workspace").classList.add("hidden");
+        $("#studio-empty").classList.remove("hidden");
+      }
+      renderLibrary();
+    })
+  );
+}
+
+/* ==================== Studio View ==================== */
+async function openStudio(videoId) {
+  const video = await StudioDB.getVideo(videoId);
+  if (!video) return;
+  currentVideo = video;
+  activeSegIdx = 0;
+  dictErrorCount = 0;
+  dictReplayCount = 0;
+  $("#dict-stat-errors").textContent = "0";
+  $("#dict-stat-replays").textContent = "0";
+
+  if (currentMediaUrl) URL.revokeObjectURL(currentMediaUrl);
+  const blob = await StudioDB.getMediaBlob(videoId);
+  const player = $("#video-player");
+  if (blob) {
+    currentMediaUrl = URL.createObjectURL(blob);
+    player.src = currentMediaUrl;
+  } else {
+    player.removeAttribute("src");
+  }
+
+  $("#studio-empty").classList.add("hidden");
+  $("#studio-workspace").classList.remove("hidden");
+  $("#studio-video-title").textContent = video.title;
+
+  switchView("studio");
+  renderTranscript();
+  selectSegment(0, false);
+}
+
+function renderTranscript() {
+  if (!currentVideo) return;
+  const list = $("#transcript-list");
+  list.innerHTML = currentVideo.segments
+    .map(
+      (seg, idx) => `
+      <div class="seg-item ${idx === activeSegIdx ? "active" : ""}" data-seg-idx="${idx}">
+        <div class="seg-header">
+          <span>#${idx + 1} · ${formatTime(seg.start_time)} – ${formatTime(seg.end_time)}</span>
+          ${seg.dictation_done ? `<span class="badge-done">Đã chép</span>` : ""}
+        </div>
+        <div class="seg-hanzi">${escapeHtml(seg.text)}</div>
+        ${showPinyin && seg.pinyin ? `<div class="seg-py">${escapeHtml(seg.pinyin)}</div>` : ""}
+        ${showVi && seg.translation ? `<div class="seg-vi">${escapeHtml(seg.translation)}</div>` : ""}
+      </div>`
+    )
+    .join("");
+
+  list.querySelectorAll(".seg-item").forEach((el) => {
+    el.addEventListener("click", () => selectSegment(Number(el.dataset.segIdx), true));
+  });
+}
+
+function selectSegment(idx, autoPlay = true) {
+  if (!currentVideo || !currentVideo.segments.length) return;
+  activeSegIdx = Math.max(0, Math.min(idx, currentVideo.segments.length - 1));
+  const seg = currentVideo.segments[activeSegIdx];
+
+  $("#studio-seg-counter").textContent = `(Câu ${activeSegIdx + 1}/${currentVideo.segments.length})`;
+
+  const hideSubInDict = activeMode === "dictation";
+  $("#live-hanzi").textContent = hideSubInDict ? "•••••" : seg.text;
+  $("#live-pinyin").textContent = !hideSubInDict && showPinyin ? seg.pinyin : "";
+  $("#live-vi").textContent = showVi ? seg.translation || "" : "";
+
+  $$(".seg-item").forEach((el) => {
+    const isAct = Number(el.dataset.segIdx) === activeSegIdx;
+    el.classList.toggle("active", isAct);
+    if (isAct && activeMode === "shadowing") {
+      el.scrollIntoView({ block: "nearest", behavior: "smooth" });
+    }
+  });
+
+  // Dictation reset for current sentence
+  dictationHintCount = 0;
+  $("#dict-seg-label").textContent = `Câu ${activeSegIdx + 1} / ${currentVideo.segments.length}${seg.dictation_done ? " · Hoàn thành" : ""}`;
+  const vocabStats = analyzeSentenceVocab(seg.text);
+  if (vocabStats.length) {
+    const sCnt = vocabStats.filter((x) => x.seen).length;
+    const nCnt = vocabStats.length - sCnt;
+    $("#dict-vocab-preview").textContent = `Kho từ vựng: ${sCnt} từ đã gặp · ${nCnt} từ mới`;
+  } else {
+    $("#dict-vocab-preview").textContent = "";
+  }
+  $("#dict-vi-hint").textContent = showVi && seg.translation ? `Nghĩa gợi ý: ${seg.translation}` : "";
+  $("#dict-input").value = "";
+  $("#dict-result").textContent = "Hãy bắt đầu nghe và gõ lại câu bạn nghe được.";
+  const doneCount = currentVideo.segments.filter((s) => s.dictation_done).length;
+  $("#dict-progress-text").textContent = `${doneCount} / ${currentVideo.segments.length} câu đã hoàn thành`;
+
+  if (autoPlay) playCurrentSegment();
+}
+
+function playCurrentSegment(rateOverride = null, countReplay = false) {
+  if (!currentVideo || !currentVideo.segments.length) return;
+  const player = $("#video-player");
+  const seg = currentVideo.segments[activeSegIdx];
+  player.playbackRate = rateOverride ?? Number($("#speed-select").value || 1);
+  player.currentTime = Math.max(0, seg.start_time);
+  player.play().catch(() => {});
+  if (countReplay || activeMode === "dictation") {
+    dictReplayCount++;
+    $("#dict-stat-replays").textContent = String(dictReplayCount);
+  }
+}
+
+/* ==================== Video Sync & Scrubber ==================== */
+function setupVideoSync() {
+  const player = $("#video-player");
+  const scrubber = $("#audio-scrubber");
+  const timeLabel = $("#audio-time-label");
+  const playBtn = $("#btn-strip-play");
+  const playIco = $("#strip-play-ico");
+
+  const setPlayIcon = (playing) => {
+    playIco.innerHTML = playing
+      ? '<rect x="6" y="4" width="4" height="16" fill="currentColor" stroke="none"/><rect x="14" y="4" width="4" height="16" fill="currentColor" stroke="none"/>'
+      : '<polygon points="6 4 20 12 6 20 6 4" fill="currentColor" stroke="none"/>';
+  };
+
+  player.addEventListener("play", () => setPlayIcon(true));
+  player.addEventListener("pause", () => setPlayIcon(false));
+  playBtn.addEventListener("click", () => (player.paused ? player.play() : player.pause()));
+
+  scrubber.addEventListener("input", () => {
+    if (player.duration) {
+      player.currentTime = (Number(scrubber.value) / 100) * player.duration;
+    }
+  });
+
+  player.addEventListener("timeupdate", () => {
+    const dur = player.duration || currentVideo?.duration || 0;
+    const t = player.currentTime || 0;
+    timeLabel.textContent = `${formatTime(t)} / ${formatTime(dur)}`;
+    if (dur > 0) scrubber.value = String((t / dur) * 100);
+
+    if (!currentVideo || !currentVideo.segments.length) return;
+    const curSeg = currentVideo.segments[activeSegIdx];
+
+    if (curSeg && t >= curSeg.end_time) {
+      if (loopSegment) {
+        player.currentTime = curSeg.start_time;
+        player.play().catch(() => {});
+        return;
+      }
+      if (autoPause || activeMode === "dictation") {
+        player.pause();
+        return;
+      }
+    }
+
+    if (!loopSegment && activeMode === "shadowing") {
+      const foundIdx = currentVideo.segments.findIndex(
+        (s) => t >= s.start_time && t < s.end_time
+      );
+      if (foundIdx !== -1 && foundIdx !== activeSegIdx) {
+        selectSegment(foundIdx, false);
+      }
+    }
+  });
+}
+
+/* ==================== Shadowing Mic Recorder ==================== */
+async function toggleRecording() {
+  const btn = $("#btn-record");
+  const label = $("#record-btn-label");
+  const statusEl = $("#record-status");
+
+  if (!isRecording) {
+    try {
+      const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+      recordedChunks = [];
+      mediaRecorder = new MediaRecorder(stream);
+      mediaRecorder.ondataavailable = (e) => {
+        if (e.data.size > 0) recordedChunks.push(e.data);
+      };
+      mediaRecorder.onstop = () => {
+        stream.getTracks().forEach((t) => t.stop());
+        const blob = new Blob(recordedChunks, { type: mediaRecorder.mimeType || "audio/webm" });
+        if (recordedUrl) URL.revokeObjectURL(recordedUrl);
+        recordedUrl = URL.createObjectURL(blob);
+        const audioEl = $("#user-audio-player");
+        audioEl.src = recordedUrl;
+        audioEl.classList.remove("hidden");
+        statusEl.textContent = "Đã ghi âm xong. Bấm phát để nghe lại đối chiếu.";
+      };
+      mediaRecorder.start();
+      isRecording = true;
+      btn.classList.add("recording");
+      label.textContent = "Dừng ghi âm";
+      statusEl.textContent = "Đang ghi âm...";
+      $("#video-player").pause();
+    } catch (err) {
+      statusEl.textContent = "Không truy cập được micro: " + err.message;
+    }
+  } else {
+    mediaRecorder?.stop();
+    isRecording = false;
+    btn.classList.remove("recording");
+    label.textContent = "Ghi âm đọc theo";
+  }
+}
+
+/* ==================== Dictation Checking ==================== */
+function normalizePlain(str) {
+  return String(str || "")
+    .toLowerCase()
+    .normalize("NFD")
+    .replace(/[\u0300-\u036f]/g, "")
+    .replace(/[^a-z0-9\u4e00-\u9fff]/g, "");
+}
+
+function lcsMatch(refArr, userArr) {
+  const n = refArr.length;
+  const m = userArr.length;
+  const dp = Array.from({ length: n + 1 }, () => new Array(m + 1).fill(0));
+  for (let i = n - 1; i >= 0; i--) {
+    for (let j = m - 1; j >= 0; j--) {
+      if (refArr[i] === userArr[j]) dp[i][j] = 1 + dp[i + 1][j + 1];
+      else dp[i][j] = Math.max(dp[i + 1][j], dp[i][j + 1]);
+    }
+  }
+  const refToUser = new Map();
+  let i = 0;
+  let j = 0;
+  while (i < n && j < m) {
+    if (refArr[i] === userArr[j]) {
+      refToUser.set(i, j);
+      i++;
+      j++;
+    } else if (dp[i + 1][j] >= dp[i][j + 1]) {
+      i++;
+    } else {
+      j++;
+    }
+  }
+  return refToUser;
+}
+
+function segmentChineseWords(text) {
+  if (typeof Intl !== "undefined" && Intl.Segmenter) {
+    const segm = new Intl.Segmenter("zh-CN", { granularity: "word" });
+    return Array.from(segm.segment(text))
+      .map((s) => Array.from(s.segment).filter((c) => /[\u4e00-\u9fff]/.test(c)).join(""))
+      .filter(Boolean);
+  }
+  const only = Array.from(text).filter((c) => /[\u4e00-\u9fff]/.test(c)).join("");
+  return only ? [only] : [];
+}
+
+async function checkDictation() {
+  if (!currentVideo) return;
+  const seg = currentVideo.segments[activeSegIdx];
+  const userInput = $("#dict-input").value.trim();
+  const resultEl = $("#dict-result");
+
+  const refCjk = Array.from(seg.text).filter((c) => /[\u4e00-\u9fff]/.test(c));
+  if (!refCjk.length) return;
+
+  let correctCount = 0;
+  let chipsHtml = "";
+  const charStatus = []; // { char, ok, typed }
+
+  if (dictationInputMode === "hanzi") {
+    const userCjk = Array.from(userInput).filter((c) => /[\u4e00-\u9fff]/.test(c));
+    const matches = lcsMatch(refCjk, userCjk);
+    // Map unmatched user chars to nearest unmatched ref positions so misheard chars still display
+    const usedUser = new Set(matches.values());
+    const leftoverUser = userCjk.filter((_, idx) => !usedUser.has(idx));
+    let leftoverIdx = 0;
+
+    chipsHtml = refCjk
+      .map((ch, i) => {
+        const ok = matches.has(i);
+        const py = getPinyin(ch, true);
+        let typed = "";
+        if (ok) {
+          correctCount++;
+          typed = ch;
+        } else {
+          // Only assign leftover user char if lengths roughly match; otherwise user skipped/couldn't hear it
+          if (userCjk.length >= refCjk.length && leftoverIdx < leftoverUser.length) {
+            typed = leftoverUser[leftoverIdx++];
+          } else {
+            typed = "";
+          }
+        }
+        charStatus.push({ char: ch, ok, typed });
+        return `<div class="diff-chip ${ok ? "correct" : "wrong"}">
+          <span style="font-size:0.72rem;">${ok ? py : "?"}</span>
+          <span style="font-size:1.2rem;">${ok ? ch : typed || "_"}</span>
+        </div>`;
+      })
+      .join("");
+  } else {
+    const refSyllables = window.pinyinPro
+      ? window.pinyinPro.pinyin(refCjk.join(""), { type: "array", toneType: "none" })
+      : refCjk;
+    const refNorm = refSyllables.map((s) => normalizePlain(s));
+    const userWords = userInput
+      .toLowerCase()
+      .normalize("NFD")
+      .replace(/[\u0300-\u036f]/g, "")
+      .replace(/[^a-z\s]/g, " ")
+      .trim()
+      .split(/\s+/)
+      .filter(Boolean)
+      .map((s) => normalizePlain(s));
+
+    const matches = lcsMatch(refNorm, userWords);
+    const usedUser = new Set(matches.values());
+    const leftoverUser = userWords.filter((_, idx) => !usedUser.has(idx));
+    let leftoverIdx = 0;
+
+    chipsHtml = refCjk
+      .map((ch, i) => {
+        const ok = matches.has(i);
+        const py = getPinyin(ch, true);
+        let typed = "";
+        if (ok) {
+          correctCount++;
+          typed = refNorm[i];
+        } else if (userWords.length >= refNorm.length && leftoverIdx < leftoverUser.length) {
+          typed = leftoverUser[leftoverIdx++];
+        }
+        charStatus.push({ char: ch, ok, typed });
+        return `<div class="diff-chip ${ok ? "correct" : "wrong"}">
+          <span style="font-size:0.76rem;">${ok ? py : typed || "_"}</span>
+          <span style="font-size:1.15rem;">${ok ? ch : "?"}</span>
+        </div>`;
+      })
+      .join("");
+  }
+
+  // Group wrong characters into real Chinese words / phrases using Intl.Segmenter
+  const wrongPhrases = [];
+  if (correctCount < refCjk.length) {
+    let rawWords = [];
+    if (typeof Intl !== "undefined" && Intl.Segmenter) {
+      const segm = new Intl.Segmenter("zh-CN", { granularity: "word" });
+      rawWords = Array.from(segm.segment(seg.text)).map((s) => s.segment);
+    } else {
+      rawWords = [seg.text];
+    }
+
+    let cjkCursor = 0;
+    const wordSpans = [];
+    for (const w of rawWords) {
+      const cjkInWord = Array.from(w).filter((c) => /[\u4e00-\u9fff]/.test(c));
+      if (!cjkInWord.length) continue;
+      const start = cjkCursor;
+      const end = cjkCursor + cjkInWord.length;
+      cjkCursor = end;
+      let slice = charStatus.slice(start, end);
+      const wrongCountInWord = slice.filter((s) => !s.ok).length;
+      if (wrongCountInWord > 0) {
+        // Trim leading/trailing already-correct chars (e.g., "世界上" with only "世界" wrong -> "世界")
+        if (wrongCountInWord >= 2) {
+          while (slice.length > 1 && slice[0].ok) slice = slice.slice(1);
+          while (slice.length > 1 && slice[slice.length - 1].ok) slice = slice.slice(0, -1);
+        } else if (slice.length > 2) {
+          while (slice.length > 2 && slice[slice.length - 1].ok) slice = slice.slice(0, -1);
+          while (slice.length > 2 && slice[0].ok) slice = slice.slice(1);
+        }
+        wordSpans.push({
+          word: slice.map((s) => s.char).join(""),
+          slice,
+          hasWrong: true,
+        });
+      } else {
+        wordSpans.push({ word: cjkInWord.join(""), slice, hasWrong: false });
+      }
+    }
+
+    // Merge consecutive wrong word spans into natural phrases (up to 6 chars)
+    let curGroup = null;
+    for (const span of wordSpans) {
+      if (span.hasWrong) {
+        if (curGroup && curGroup.word.length + span.word.length <= 6) {
+          curGroup.word += span.word;
+          curGroup.slice.push(...span.slice);
+        } else {
+          curGroup = { word: span.word, slice: [...span.slice] };
+          wrongPhrases.push(curGroup);
+        }
+      } else {
+        curGroup = null;
+      }
+    }
+  }
+
+  const allCorrect = correctCount === refCjk.length;
+  if (!allCorrect) {
+    dictErrorCount += refCjk.length - correctCount;
+    $("#dict-stat-errors").textContent = String(dictErrorCount);
+  }
+
+  // Check if user just correctly heard any phrase currently in the Mistakes list
+  const existingMistakes = await StudioDB.listMistakes();
+  const refStr = refCjk.join("");
+  const wrongWordSet = new Set(wrongPhrases.map((p) => p.word));
+  const recalledMistakes = [];
+
+  for (const m of existingMistakes) {
+    if (!m.word || wrongWordSet.has(m.word)) continue;
+    let pos = refStr.indexOf(m.word);
+    let matchedCorrectly = false;
+    while (pos !== -1) {
+      const slice = charStatus.slice(pos, pos + m.word.length);
+      if (slice.length === m.word.length && slice.every((s) => s.ok)) {
+        matchedCorrectly = true;
+        break;
+      }
+      pos = refStr.indexOf(m.word, pos + 1);
+    }
+    if (matchedCorrectly) {
+      const updated = await StudioDB.recordMistakeCorrect(m.word).catch(() => null);
+      if (updated) recalledMistakes.push(updated);
+    }
+  }
+
+  const saveMistakesHtml = wrongPhrases.length
+    ? `<div class="save-mistake-bar">
+        <span style="font-weight:800; color:var(--ink-500);">Thêm vào Từ sai:</span>
+        ${wrongPhrases
+          .map(
+            (p, idx) =>
+              `<button class="btn btn-sm" data-add-wrong-idx="${idx}">+ ${escapeHtml(p.word)} (${escapeHtml(getPinyin(p.word, true))})</button>`
+          )
+          .join("")}
+      </div>`
+    : "";
+
+  const recallHtml = recalledMistakes.length
+    ? `<div class="recall-banner" id="recall-banner">
+        <div style="font-weight:800; color:#3f4b21; font-size:0.84rem;">
+          Bạn đã nghe đúng từ từng sai — chọn giữ lại hay xóa khỏi danh sách Từ sai:
+        </div>
+        ${recalledMistakes
+          .map(
+            (rm) => `
+          <div class="recall-row" data-recall-word="${escapeHtml(rm.word)}">
+            <div>
+              <strong style="font-size:1.05rem;">${escapeHtml(rm.word)}</strong>
+              <span style="color:var(--ink-500); font-weight:700; margin-left:4px;">(${escapeHtml(rm.pinyin)})</span>
+              <span style="color:#3f4b21; font-weight:800; margin-left:6px;">Đúng lại ${rm.correctCount} lần</span>
+              <span style="color:var(--ink-500); font-weight:700;">/ Sai ${rm.wrongCount} lần</span>
+            </div>
+            <div style="display:flex; gap:6px;">
+              <button class="btn btn-sm btn-primary" data-remove-recalled="${escapeHtml(rm.word)}">Xóa khỏi Từ sai</button>
+              <button class="btn btn-sm" data-keep-recalled="${escapeHtml(rm.word)}">Giữ lại</button>
+            </div>
+          </div>`
+          )
+          .join("")}
+      </div>`
+    : "";
+
+  const vocabStripHtml = renderVocabMatchStrip(seg.text);
+
+  resultEl.innerHTML = `
+    <div style="font-weight:800; color:${allCorrect ? "var(--olive)" : "var(--terracotta)"};">
+      ${allCorrect ? "Chính xác 100%." : `Đúng ${correctCount} / ${refCjk.length} chữ`}
+    </div>
+    <div class="diff-chars">${chipsHtml}</div>
+    ${vocabStripHtml}
+    ${saveMistakesHtml}
+    ${recallHtml}
+  `;
+
+  resultEl.querySelectorAll("[data-add-wrong-idx]").forEach((btn) =>
+    btn.addEventListener("click", async () => {
+      const p = wrongPhrases[Number(btn.dataset.addWrongIdx)];
+      if (!p) return;
+      const allBlank = p.slice.every((s) => !s.typed);
+      const typedStr = allBlank
+        ? "(không nghe được)"
+        : dictationInputMode === "pinyin"
+        ? p.slice.map((s) => s.typed || "_").join(" ")
+        : p.slice.map((s) => s.typed || "_").join("");
+      await StudioDB.recordMistake({
+        word: p.word,
+        pinyin: getPinyin(p.word, true),
+        typed: typedStr,
+        sentence: seg.text,
+        translation: seg.translation || "",
+        videoId: currentVideo.id,
+        videoTitle: currentVideo.title,
+        segIdx: activeSegIdx,
+      });
+      btn.disabled = true;
+      btn.textContent = `Đã lưu ${p.word}`;
+    })
+  );
+
+  resultEl.querySelectorAll("[data-remove-recalled]").forEach((btn) =>
+    btn.addEventListener("click", async () => {
+      const w = btn.dataset.removeRecalled;
+      await StudioDB.deleteMistake(w);
+      const row = resultEl.querySelector(`[data-recall-word="${CSS.escape(w)}"]`);
+      if (row) {
+        row.innerHTML = `<span style="color:#3f4b21; font-weight:700;">Đã xóa <strong>${escapeHtml(w)}</strong> khỏi danh sách Từ sai.</span>`;
+      }
+    })
+  );
+  resultEl.querySelectorAll("[data-keep-recalled]").forEach((btn) =>
+    btn.addEventListener("click", () => {
+      const w = btn.dataset.keepRecalled;
+      const row = resultEl.querySelector(`[data-recall-word="${CSS.escape(w)}"]`);
+      if (row) {
+        row.innerHTML = `<span style="color:var(--ink-500); font-weight:700;">Đã giữ lại <strong>${escapeHtml(w)}</strong> để tiếp tục ôn tập.</span>`;
+      }
+    })
+  );
+
+  if (allCorrect && !seg.dictation_done) {
+    seg.dictation_done = true;
+    StudioDB.updateVideo(currentVideo);
+    renderTranscript();
+    const doneCount = currentVideo.segments.filter((s) => s.dictation_done).length;
+    $("#dict-progress-text").textContent = `${doneCount} / ${currentVideo.segments.length} câu đã hoàn thành`;
+    $("#dict-seg-label").textContent = `Câu ${activeSegIdx + 1} / ${currentVideo.segments.length} · Hoàn thành`;
+  }
+}
+
+/* ==================== Mistakes View (Từ nghe sai) ==================== */
+async function renderMistakes() {
+  const list = await StudioDB.listMistakes();
+  $("#mistakes-count-badge").textContent = String(list.length);
+  const q = ($("#mistakes-search").value || "").trim().toLowerCase();
+  const filtered = list.filter(
+    (m) =>
+      !q ||
+      m.word.includes(q) ||
+      (m.pinyin || "").toLowerCase().includes(q) ||
+      (m.examples || []).some(
+        (ex) =>
+          (ex.sentence || "").includes(q) ||
+          (ex.translation || "").toLowerCase().includes(q)
+      )
+  );
+
+  const grid = $("#mistakes-grid");
+  const empty = $("#mistakes-empty");
+
+  if (!filtered.length) {
+    grid.innerHTML = "";
+    empty.classList.remove("hidden");
+    return;
+  }
+  empty.classList.add("hidden");
+
+  const jumpToClip = async (videoId, segIdx) => {
+    const vid = await StudioDB.getVideo(videoId);
+    if (!vid) {
+      alert("Video này đã bị xóa khỏi thư viện.");
+      return;
+    }
+    await openStudio(videoId);
+    selectSegment(segIdx, true);
+  };
+
+  grid.innerHTML = filtered
+    .map((m, cardIdx) => {
+      const hist = m.typedHistory || (m.lastTyped ? { [m.lastTyped]: m.wrongCount || 1 } : {});
+      const variantEntries = Object.entries(hist).sort((a, b) => b[1] - a[1]);
+      const variantsHtml = variantEntries.length
+        ? `<div class="mistake-variants">
+            ${variantEntries
+              .map(([k, cnt], vIdx) => {
+                const isMissed = k === "(không nghe được)";
+                const label = isMissed ? "Không nghe được" : k;
+                return `<button class="variant-chip ${isMissed ? "missed" : ""}" data-card-idx="${cardIdx}" data-var-key="${escapeHtml(k)}" title="Bấm để quay lại đoạn video nghe sai">${escapeHtml(label)} ×${cnt}</button>`;
+              })
+              .join("")}
+          </div>
+          <div class="variant-picker hidden" data-picker-for="${cardIdx}"></div>`
+        : "";
+      return `
+      <div class="mistake-card">
+        <div class="mistake-top">
+          <div>
+            <div class="mistake-word">${escapeHtml(m.word)}</div>
+            <div style="color:var(--ink-500); font-weight:800; font-size:0.86rem; margin-top:2px;">${escapeHtml(m.pinyin)}</div>
+          </div>
+          <div style="display:flex; flex-direction:column; gap:4px; align-items:flex-end;">
+            <span class="mistake-count">Sai ${m.wrongCount} lần</span>
+            <span class="mistake-correct-badge">Đúng lại ${m.correctCount || 0} lần</span>
+          </div>
+        </div>
+        ${variantsHtml}
+        <div style="display:flex; gap:6px; margin-top:2px;">
+          <button class="btn btn-sm" data-speak-mistake="${escapeHtml(m.word)}">
+            <svg class="ico" viewBox="0 0 24 24"><polygon points="11 5 6 9 2 9 2 15 6 15 11 19 11 5"/><path d="M15.54 8.46a5 5 0 0 1 0 7.07"/></svg>
+            <span>Đọc</span>
+          </button>
+          <button class="btn btn-sm" style="margin-left:auto;" data-done-mistake="${escapeHtml(m.word)}">Đã thuộc</button>
+        </div>
+      </div>`;
+    })
+    .join("");
+
+  grid.querySelectorAll("[data-speak-mistake]").forEach((b) =>
+    b.addEventListener("click", () => speakChinese(b.dataset.speakMistake))
+  );
+  grid.querySelectorAll("[data-done-mistake]").forEach((b) =>
+    b.addEventListener("click", async () => {
+      await StudioDB.deleteMistake(b.dataset.doneMistake);
+      renderMistakes();
+    })
+  );
+  grid.querySelectorAll(".variant-chip").forEach((chip) =>
+    chip.addEventListener("click", () => {
+      const cardIdx = Number(chip.dataset.cardIdx);
+      const varKey = chip.dataset.varKey;
+      const m = filtered[cardIdx];
+      if (!m) return;
+
+      // Get exact occurrences for this variant (fallback to legacy examples[0] for older entries)
+      let sources = m.variantSources?.[varKey] || [];
+      if (!sources.length && m.examples?.[0]?.videoId) {
+        sources = [
+          {
+            videoId: m.examples[0].videoId,
+            videoTitle: m.examples[0].videoTitle || "Video",
+            segIdx: m.examples[0].segIdx ?? 0,
+            count: 1,
+          },
+        ];
+      }
+      if (!sources.length) {
+        alert("Mục này được thêm thủ công nên không gắn với đoạn video nào.");
+        return;
+      }
+
+      // 1 clip -> jump straight back to that exact sentence!
+      if (sources.length === 1) {
+        jumpToClip(sources[0].videoId, sources[0].segIdx);
+        return;
+      }
+
+      // Multiple videos / sentences -> toggle compact clip picker right under the chips
+      const picker = grid.querySelector(`[data-picker-for="${cardIdx}"]`);
+      if (!picker) return;
+      if (!picker.classList.contains("hidden") && picker.dataset.activeKey === varKey) {
+        picker.classList.add("hidden");
+        return;
+      }
+      picker.dataset.activeKey = varKey;
+      picker.innerHTML = sources
+        .map(
+          (s) =>
+            `<button class="variant-picker-item" data-pick-vid="${escapeHtml(s.videoId)}" data-pick-seg="${s.segIdx}">
+              <span>${escapeHtml(s.videoTitle)} · Câu #${s.segIdx + 1}</span>
+              <span style="color:var(--ink-500);">×${s.count || 1}</span>
+            </button>`
+        )
+        .join("");
+      picker.classList.remove("hidden");
+      picker.querySelectorAll(".variant-picker-item").forEach((item) =>
+        item.addEventListener("click", () =>
+          jumpToClip(item.dataset.pickVid, Number(item.dataset.pickSeg))
+        )
+      );
+    })
+  );
+}
+
+/* ==================== Upload Video + ZH/VI SRT ==================== */
+async function handleCreateLesson() {
+  const videoFile = $("#upload-video").files?.[0];
+  const zhFile = $("#upload-srt-zh").files?.[0];
+  const viFile = $("#upload-srt-vi").files?.[0];
+  const errEl = $("#upload-error");
+  errEl.textContent = "";
+
+  if (!videoFile) {
+    errEl.textContent = "Vui lòng chọn file video hoặc audio.";
+    return;
+  }
+  if (!zhFile) {
+    errEl.textContent = "Vui lòng chọn file phụ đề tiếng Trung (.srt hoặc .vtt).";
+    return;
+  }
+
+  try {
+    const zhSegs = parseSrtOrVtt(await zhFile.text());
+    if (!zhSegs.length) {
+      errEl.textContent = "Không đọc được nội dung từ file phụ đề tiếng Trung.";
+      return;
+    }
+
+    const viSegs = viFile ? parseSrtOrVtt(await viFile.text()) : [];
+    const segments = alignZhAndVi(zhSegs, viSegs);
+    const duration = segments[segments.length - 1]?.end_time || 0;
+
+    const id = "vid_" + Date.now().toString(36) + Math.random().toString(36).slice(2, 6);
+    const title =
+      $("#upload-title").value.trim() || videoFile.name.replace(/\.[^.]+$/, "");
+
+    await StudioDB.saveVideo(
+      {
+        id,
+        title,
+        duration,
+        createdAt: new Date().toISOString(),
+        segments,
+      },
+      videoFile
+    );
+
+    $("#modal-upload").classList.remove("open");
+    $("#upload-title").value = "";
+    $("#upload-video").value = "";
+    $("#upload-srt-zh").value = "";
+    $("#upload-srt-vi").value = "";
+    await renderLibrary();
+    openStudio(id);
+  } catch (err) {
+    errEl.textContent = "Lỗi xử lý file: " + err.message;
+  }
+}
+
+/* ==================== Wire Events & Boot ==================== */
+function bindEvents() {
+  $("#btn-home").addEventListener("click", () => switchView("library"));
+  $("#btn-back-library").addEventListener("click", () => switchView("library"));
+  $("#btn-pick-vocab").addEventListener("click", pickVocabularyFile);
+  $("#btn-refresh-vocab").addEventListener("click", refreshVocabularyFile);
+  $("#manggo-json-input").addEventListener("change", async (e) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    try {
+      applyParsedVocabJson(await file.text(), true);
+    } catch (err) {
+      alert("Lỗi đọc file từ vựng: " + err.message);
+    }
+    e.target.value = "";
+  });
+  $$(".side-btn[data-view]").forEach((b) =>
+    b.addEventListener("click", () => switchView(b.dataset.view))
+  );
+
+  $$("[data-close-modal]").forEach((b) =>
+    b.addEventListener("click", () =>
+      $(`#${b.dataset.closeModal}`).classList.remove("open")
+    )
+  );
+  $("#btn-open-upload").addEventListener("click", () => {
+    $("#upload-error").textContent = "";
+    $("#modal-upload").classList.add("open");
+  });
+  $("#hero-upload-btn").addEventListener("click", () => $("#btn-open-upload").click());
+  $("#btn-open-shortcuts").addEventListener("click", () =>
+    $("#modal-shortcuts").classList.add("open")
+  );
+  $("#btn-start-process").addEventListener("click", handleCreateLesson);
+
+  // Rename video modal
+  const submitRename = async () => {
+    const input = $("#rename-video-input");
+    const vidId = input.dataset.vidId;
+    const newTitle = input.value.trim();
+    if (!vidId || !newTitle) return;
+    const vid = await StudioDB.getVideo(vidId);
+    if (!vid) return;
+    vid.title = newTitle;
+    await StudioDB.updateVideo(vid);
+    if (currentVideo?.id === vidId) {
+      currentVideo.title = newTitle;
+      $("#studio-video-title").textContent = newTitle;
+    }
+    $("#modal-rename-video").classList.remove("open");
+    renderLibrary();
+  };
+  $("#btn-save-rename").addEventListener("click", submitRename);
+  $("#rename-video-input").addEventListener("keydown", (e) => {
+    if (e.key === "Enter") {
+      e.preventDefault();
+      submitRename();
+    }
+  });
+
+  // Hide/Show video
+  $("#btn-toggle-video").addEventListener("click", () => {
+    videoHidden = !videoHidden;
+    $("#video-wrapper").classList.toggle("collapsed", videoHidden);
+    $("#toggle-video-label").textContent = videoHidden ? "Hiện video" : "Ẩn video";
+  });
+
+  // Playback controls
+  $("#btn-prev-seg").addEventListener("click", () => selectSegment(activeSegIdx - 1, true));
+  $("#btn-next-seg").addEventListener("click", () => selectSegment(activeSegIdx + 1, true));
+  $("#btn-replay-seg").addEventListener("click", () => playCurrentSegment(null, true));
+  $("#shadow-slow-btn").addEventListener("click", () => playCurrentSegment(0.75));
+  $("#speed-select").addEventListener("change", (e) => {
+    $("#video-player").playbackRate = Number(e.target.value);
+  });
+
+  $("#toggle-loop").addEventListener("click", (e) => {
+    loopSegment = !loopSegment;
+    e.currentTarget.classList.toggle("active", loopSegment);
+  });
+  $("#toggle-autopause").addEventListener("click", () => {
+    autoPause = !autoPause;
+    $("#autopause-label").textContent = autoPause ? "Tự ngắt câu: Bật" : "Tự ngắt câu: Tắt";
+  });
+  $("#toggle-pinyin").addEventListener("click", (e) => {
+    showPinyin = !showPinyin;
+    e.currentTarget.classList.toggle("active", showPinyin);
+    renderTranscript();
+    selectSegment(activeSegIdx, false);
+  });
+  $("#toggle-vi").addEventListener("click", (e) => {
+    showVi = !showVi;
+    e.currentTarget.classList.toggle("active", showVi);
+    renderTranscript();
+    selectSegment(activeSegIdx, false);
+  });
+
+  // Mode switcher
+  $$(".seg-tab").forEach((tab) =>
+    tab.addEventListener("click", () => {
+      activeMode = tab.dataset.mode;
+      $$(".seg-tab").forEach((t) => t.classList.toggle("active", t === tab));
+      $("#mode-shadowing").classList.toggle("hidden", activeMode !== "shadowing");
+      $("#mode-dictation").classList.toggle("hidden", activeMode !== "dictation");
+      selectSegment(activeSegIdx, false);
+    })
+  );
+
+  // Recorder
+  $("#btn-record").addEventListener("click", toggleRecording);
+
+  // Dictation
+  $("#dict-mode-hanzi").addEventListener("click", () => {
+    dictationInputMode = "hanzi";
+    $("#dict-mode-hanzi").classList.add("active");
+    $("#dict-mode-pinyin").classList.remove("active");
+    $("#dict-input").placeholder = "Bấm BẮT ĐẦU nghe rồi gõ lại chữ Hán...";
+  });
+  $("#dict-mode-pinyin").addEventListener("click", () => {
+    dictationInputMode = "pinyin";
+    $("#dict-mode-pinyin").classList.add("active");
+    $("#dict-mode-hanzi").classList.remove("active");
+    $("#dict-input").placeholder = "Gõ Pinyin cách nhau bằng dấu cách (vd: ni hao ma)...";
+  });
+  $("#dict-play-btn").addEventListener("click", () => playCurrentSegment(null, true));
+  $("#dict-slow-btn").addEventListener("click", () => playCurrentSegment(0.75, true));
+  $("#dict-check-btn").addEventListener("click", checkDictation);
+  $("#dict-input").addEventListener("keydown", (e) => {
+    if (e.key === "Enter") {
+      e.preventDefault();
+      checkDictation();
+    }
+  });
+  $("#dict-hint-btn").addEventListener("click", () => {
+    if (!currentVideo) return;
+    const seg = currentVideo.segments[activeSegIdx];
+    const cjk = Array.from(seg.text).filter((c) => /[\u4e00-\u9fff]/.test(c));
+    dictationHintCount = Math.min(cjk.length, dictationHintCount + 1);
+    if (dictationInputMode === "hanzi") {
+      $("#dict-input").value = cjk.slice(0, dictationHintCount).join("");
+    } else {
+      const pys = window.pinyinPro
+        ? window.pinyinPro.pinyin(cjk.slice(0, dictationHintCount).join(""), {
+            type: "array",
+            toneType: "none",
+          })
+        : [];
+      $("#dict-input").value = pys.join(" ");
+    }
+    $("#dict-input").focus();
+  });
+  $("#dict-reveal-btn").addEventListener("click", () => {
+    if (!currentVideo) return;
+    const seg = currentVideo.segments[activeSegIdx];
+    const words = segmentChineseWords(seg.text);
+    const vocabStripHtml = renderVocabMatchStrip(seg.text);
+    const resultEl = $("#dict-result");
+    resultEl.innerHTML = `
+      <div style="padding:10px 12px; background:var(--paper-white); border-radius:8px; border:1.5px solid var(--ink-900);">
+        <div style="font-size:1.25rem; font-weight:800;">${escapeHtml(seg.text)}</div>
+        <div style="color:var(--ink-500); font-weight:700; margin-top:3px;">${escapeHtml(seg.pinyin)}</div>
+        <div style="color:var(--ink-700); margin-top:3px; font-size:0.9rem;">${escapeHtml(seg.translation || "")}</div>
+        ${vocabStripHtml}
+        ${
+          words.length
+            ? `<div style="margin-top:10px; border-top:1px dashed var(--ink-300); padding-top:8px;">
+                <div style="font-size:0.78rem; font-weight:800; color:var(--ink-500);">Bấm vào cụm từ không nghe được để lưu vào Từ sai:</div>
+                <div class="reveal-chips">
+                  ${words
+                    .map(
+                      (w) => `<button class="reveal-word-btn" data-reveal-save="${escapeHtml(w)}">
+                        <span style="font-size:0.72rem; color:var(--ink-500); font-weight:700;">${escapeHtml(getPinyin(w, true))}</span>
+                        <span style="font-size:1rem; font-weight:800;">+ ${escapeHtml(w)}</span>
+                      </button>`
+                    )
+                    .join("")}
+                </div>
+              </div>`
+            : ""
+        }
+      </div>`;
+
+    resultEl.querySelectorAll("[data-reveal-save]").forEach((btn) =>
+      btn.addEventListener("click", async () => {
+        const w = btn.dataset.revealSave;
+        await StudioDB.recordMistake({
+          word: w,
+          pinyin: getPinyin(w, true),
+          typed: "(không nghe được)",
+          sentence: seg.text,
+          translation: seg.translation || "",
+          videoId: currentVideo.id,
+          videoTitle: currentVideo.title,
+          segIdx: activeSegIdx,
+        });
+        btn.classList.add("saved");
+        btn.disabled = true;
+        btn.querySelector("span:last-child").textContent = `Đã lưu ${w}`;
+      })
+    );
+  });
+  $("#dict-next-btn").addEventListener("click", () => selectSegment(activeSegIdx + 1, true));
+
+  // Mistakes view actions
+  $("#mistakes-search").addEventListener("input", renderMistakes);
+  $("#btn-open-add-mistake").addEventListener("click", () => {
+    $("#manual-mistake-word").value = "";
+    $("#manual-mistake-sentence").value = "";
+    $("#manual-mistake-vi").value = "";
+    $("#modal-add-mistake").classList.add("open");
+    $("#manual-mistake-word").focus();
+  });
+  $("#btn-save-manual-mistake").addEventListener("click", async () => {
+    const word = $("#manual-mistake-word").value.trim();
+    if (!word) return;
+    await StudioDB.recordMistake({
+      word,
+      pinyin: getPinyin(word, true),
+      typed: "",
+      sentence: $("#manual-mistake-sentence").value.trim(),
+      translation: $("#manual-mistake-vi").value.trim(),
+      videoId: "",
+      videoTitle: "",
+      segIdx: 0,
+    });
+    $("#modal-add-mistake").classList.remove("open");
+    renderMistakes();
+  });
+  $("#btn-clear-mistakes").addEventListener("click", async () => {
+    if (!confirm("Xóa toàn bộ danh sách từ nghe sai?")) return;
+    await StudioDB.clearMistakes();
+    renderMistakes();
+  });
+  $("#btn-export-mistakes").addEventListener("click", async () => {
+    const list = await StudioDB.listMistakes();
+    if (!list.length) return;
+    const csv = [
+      "Word,Pinyin,WrongCount,CorrectCount,MistakeHistory,Example,Translation",
+      ...list.map((m) => {
+        const ex = m.examples?.[0] || {};
+        const hist = m.typedHistory || (m.lastTyped ? { [m.lastTyped]: m.wrongCount || 1 } : {});
+        const histStr = Object.entries(hist)
+          .sort((a, b) => b[1] - a[1])
+          .map(([k, c]) => `${k === "(không nghe được)" ? "Không nghe được" : k} (x${c})`)
+          .join("; ");
+        return [m.word, m.pinyin, m.wrongCount, m.correctCount || 0, histStr, ex.sentence || "", ex.translation || ""]
+          .map((x) => `"${String(x || "").replace(/"/g, '""')}"`)
+          .join(",");
+      }),
+    ].join("\n");
+    const blob = new Blob(["\uFEFF" + csv], { type: "text/csv;charset=utf-8" });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement("a");
+    a.href = url;
+    a.download = "tu-nghe-sai.csv";
+    a.click();
+    URL.revokeObjectURL(url);
+  });
+
+  // Keyboard shortcuts
+  document.addEventListener("keydown", (e) => {
+    if (!$("#view-studio").classList.contains("active") || !currentVideo) return;
+    const inInput = ["INPUT", "TEXTAREA", "SELECT"].includes(document.activeElement?.tagName);
+    if (inInput) {
+      if (e.altKey && e.key.toLowerCase() === "r") {
+        e.preventDefault();
+        playCurrentSegment(null, true);
+      } else if (e.altKey && e.key === "ArrowLeft") {
+        e.preventDefault();
+        selectSegment(activeSegIdx - 1, true);
+      } else if (e.altKey && e.key === "ArrowRight") {
+        e.preventDefault();
+        selectSegment(activeSegIdx + 1, true);
+      }
+      return;
+    }
+    if (e.key.toLowerCase() === "r") {
+      e.preventDefault();
+      playCurrentSegment(null, true);
+    } else if (e.key === "ArrowLeft") {
+      e.preventDefault();
+      selectSegment(activeSegIdx - 1, true);
+    } else if (e.key === "ArrowRight") {
+      e.preventDefault();
+      selectSegment(activeSegIdx + 1, true);
+    } else if (e.key === " ") {
+      e.preventDefault();
+      const p = $("#video-player");
+      p.paused ? p.play() : p.pause();
+    }
+  });
+}
+
+// Unregister any old Service Workers so Chrome always loads the latest UI immediately
+if ("serviceWorker" in navigator) {
+  navigator.serviceWorker
+    .getRegistrations()
+    .then((regs) => regs.forEach((r) => r.unregister()))
+    .catch(() => {});
+}
+if ("caches" in window) {
+  caches.keys().then((keys) => keys.forEach((k) => caches.delete(k))).catch(() => {});
+}
+
+bindEvents();
+setupVideoSync();
+renderLibrary();
+loadManggoVocab();

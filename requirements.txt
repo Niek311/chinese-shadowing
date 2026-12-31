@@ -1,0 +1,9 @@
+fastapi>=0.115.0
+uvicorn[standard]>=0.32.0
+python-multipart>=0.0.12
+faster-whisper>=1.1.0
+pypinyin>=0.53.0
+jieba>=0.42.1
+deep-translator>=1.11.4
+opencc-python-reimplemented>=0.1.7
+requests>=2.32.0

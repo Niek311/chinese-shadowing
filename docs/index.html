@@ -1,0 +1,401 @@
+<!DOCTYPE html>
+<html lang="vi">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Shadowing &amp; Dictation</title>
+  <link rel="stylesheet" href="./styles.css?v=19" />
+  <script src="https://cdn.jsdelivr.net/npm/pinyin-pro@3.26.0/dist/index.js"></script>
+</head>
+<body>
+  <!-- Sticky Top Bar -->
+  <header class="topbar">
+    <div class="brand" id="btn-home">
+      <span class="brand-mark">中</span>
+      <span>Shadowing</span>
+    </div>
+
+    <div style="display:flex; align-items:center; gap:8px; flex-wrap:wrap;">
+      <button class="btn btn-sm" id="btn-pick-vocab" title="Chọn file vocabulary-counter.json trên máy của bạn">
+        <svg class="ico" viewBox="0 0 24 24"><path d="M4 19.5A2.5 2.5 0 0 1 6.5 17H20"/><path d="M6.5 2H20v20H6.5A2.5 2.5 0 0 1 4 19.5v-15A2.5 2.5 0 0 1 6.5 2z"/></svg>
+        <span id="vocab-sync-label">Chọn file vocabulary</span>
+      </button>
+      <button class="btn btn-sm hidden" id="btn-refresh-vocab" title="Đọc lại dữ liệu mới nhất từ file vocabulary đã chọn">
+        <svg class="ico" viewBox="0 0 24 24"><polyline points="23 4 23 10 17 10"/><path d="M20.49 15a9 9 0 1 1-2.12-9.36L23 10"/></svg>
+      </button>
+      <input type="file" id="manggo-json-input" accept=".json" class="hidden" />
+      <button class="btn btn-primary" id="btn-open-upload">
+        <svg class="ico" viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></svg>
+        <span>Thêm video</span>
+      </button>
+    </div>
+  </header>
+
+  <div class="app-shell">
+    <!-- Minimalist Monochrome Left Icon Rail -->
+    <aside class="sidebar">
+      <button class="side-btn active" data-view="library">
+        <svg class="ico ico-lg" viewBox="0 0 24 24"><path d="M3 10.5L12 3l9 7.5"/><path d="M5 9.5V20h14V9.5"/></svg>
+        <span>Thư viện</span>
+      </button>
+      <button class="side-btn" data-view="studio" id="nav-studio">
+        <svg class="ico ico-lg" viewBox="0 0 24 24"><rect x="9" y="2" width="6" height="11" rx="3"/><path d="M5 10a7 7 0 0 0 14 0"/><path d="M12 17v5M8 22h8"/></svg>
+        <span>Luyện tập</span>
+      </button>
+      <button class="side-btn" data-view="mistakes" id="nav-mistakes">
+        <svg class="ico ico-lg" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><line x1="12" y1="8" x2="12" y2="12"/><line x1="12" y1="16" x2="12.01" y2="16"/></svg>
+        <span>Từ sai</span>
+      </button>
+    </aside>
+
+    <!-- Main Paper Canvas -->
+    <main class="container">
+      <!-- VIEW 1: LIBRARY -->
+      <section id="view-library" class="view active">
+        <div class="section-header">
+          <h1 class="section-heading">
+            <span class="heading-pill"></span>
+            <span>Video của tôi</span>
+          </h1>
+          <button class="btn btn-sm" id="hero-upload-btn">
+            <svg class="ico" viewBox="0 0 24 24"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="17 8 12 3 7 8"/><line x1="12" y1="3" x2="12" y2="15"/></svg>
+            <span>Tải video &amp; phụ đề</span>
+          </button>
+        </div>
+
+        <div id="video-grid" class="video-grid"></div>
+        <div id="library-empty" class="empty-state hidden">
+          <h3>Chưa có video nào</h3>
+          <p>Bấm <strong>Thêm video</strong> để tải lên file video kèm phụ đề tiếng Trung (<code>.srt</code>/<code>.vtt</code>) và phụ đề tiếng Việt.</p>
+        </div>
+      </section>
+
+      <!-- VIEW 2: STUDIO (Shadowing & Dictation) -->
+      <section id="view-studio" class="view">
+        <div id="studio-empty" class="empty-state">
+          <h3>Chưa chọn video</h3>
+          <p>Chọn một video trong <strong>Thư viện</strong> hoặc bấm <strong>Thêm video</strong> để bắt đầu luyện tập.</p>
+        </div>
+
+        <div id="studio-workspace" class="hidden">
+          <!-- Mode Switcher & Utility Controls -->
+          <div class="studio-topbar">
+            <div class="segmented-bar">
+              <button class="seg-tab active" data-mode="shadowing">Bắt chước phát âm</button>
+              <button class="seg-tab" data-mode="dictation">Nghe - Viết chính tả</button>
+            </div>
+            <div style="display:flex; gap:8px; flex-wrap:wrap;">
+              <button class="btn btn-sm" id="btn-toggle-video">
+                <svg class="ico" viewBox="0 0 24 24"><path d="M17.94 17.94A10.07 10.07 0 0 1 12 20c-7 0-11-8-11-8a18.45 18.45 0 0 1 5.06-5.94"/><path d="M9.9 4.24A9.12 9.12 0 0 1 12 4c7 0 11 8 11 8a18.5 18.5 0 0 1-2.16 3.19"/><line x1="1" y1="1" x2="23" y2="23"/></svg>
+                <span id="toggle-video-label">Ẩn video</span>
+              </button>
+              <button class="btn btn-sm" id="btn-open-shortcuts">
+                <svg class="ico" viewBox="0 0 24 24"><rect x="2" y="5" width="20" height="14" rx="2"/><path d="M6 10h.01M10 10h.01M14 10h.01M18 10h.01M8 14h8"/></svg>
+                <span>Phím tắt</span>
+              </button>
+            </div>
+          </div>
+
+          <!-- Title Row -->
+          <div class="studio-title-row">
+            <div class="studio-title-left">
+              <button class="back-link" id="btn-back-library">
+                <svg class="ico" viewBox="0 0 24 24"><polyline points="15 18 9 12 15 6"/></svg>
+                <span>Quay lại</span>
+              </button>
+              <span class="tag-badge">VIDEO</span>
+              <strong id="studio-video-title" style="font-size:1.12rem;"></strong>
+              <span id="studio-seg-counter" style="font-size:0.84rem; font-weight:800; color:var(--ink-500);"></span>
+            </div>
+            <button class="btn btn-sm btn-mustard" id="toggle-autopause">
+              <svg class="ico" viewBox="0 0 24 24"><circle cx="6" cy="6" r="3"/><circle cx="6" cy="18" r="3"/><line x1="20" y1="4" x2="8.12" y2="15.88"/><line x1="14.47" y1="14.48" x2="20" y2="20"/><line x1="8.12" y1="8.12" x2="12" y2="12"/></svg>
+              <span id="autopause-label">Tự ngắt câu: Tắt</span>
+            </button>
+          </div>
+
+          <!-- 2-Column Workspace -->
+          <div class="studio-grid">
+            <!-- Left: Media Player -->
+            <div class="player-card">
+              <div class="video-wrapper" id="video-wrapper">
+                <video id="video-player" controls playsinline></video>
+              </div>
+
+              <div class="audio-strip">
+                <button class="audio-play-sq" id="btn-strip-play" title="Phát / Dừng (Space)">
+                  <svg class="ico" id="strip-play-ico" viewBox="0 0 24 24"><polygon points="6 4 20 12 6 20 6 4" fill="currentColor" stroke="none"/></svg>
+                </button>
+                <input type="range" id="audio-scrubber" class="audio-scrubber" min="0" max="100" value="0" step="0.1" />
+                <span class="audio-time" id="audio-time-label">0:00 / 0:00</span>
+              </div>
+
+              <div class="live-sub-bar">
+                <div class="live-sub-hanzi" id="live-hanzi">Chọn một câu để bắt đầu...</div>
+                <div class="live-sub-pinyin" id="live-pinyin"></div>
+                <div class="live-sub-vi" id="live-vi"></div>
+              </div>
+
+              <div class="controls-bar">
+                <div class="controls-group">
+                  <button class="btn btn-sm" id="btn-prev-seg" title="Câu trước (←)">
+                    <svg class="ico" viewBox="0 0 24 24"><polygon points="19 20 9 12 19 4 19 20"/><line x1="5" y1="19" x2="5" y2="5"/></svg>
+                  </button>
+                  <button class="btn btn-sm btn-primary" id="btn-replay-seg" title="Nghe lại câu (R)">
+                    <svg class="ico" viewBox="0 0 24 24"><polyline points="1 4 1 10 7 10"/><path d="M3.51 15a9 9 0 1 0 2.13-9.36L1 10"/></svg>
+                    <span>Lặp câu</span>
+                  </button>
+                  <button class="btn btn-sm" id="btn-next-seg" title="Câu sau (→)">
+                    <svg class="ico" viewBox="0 0 24 24"><polygon points="5 4 15 12 5 20 5 4"/><line x1="19" y1="5" x2="19" y2="19"/></svg>
+                  </button>
+                  <select id="speed-select" class="form-control" style="width:auto; padding:4px 8px; font-size:0.8rem;">
+                    <option value="0.5">0.5x</option>
+                    <option value="0.75">0.75x</option>
+                    <option value="0.9">0.9x</option>
+                    <option value="1" selected>1.0x</option>
+                    <option value="1.25">1.25x</option>
+                    <option value="1.5">1.5x</option>
+                  </select>
+                </div>
+                <div class="controls-group">
+                  <button class="toggle-chip" id="toggle-loop">Loop</button>
+                  <button class="toggle-chip active" id="toggle-pinyin">Pinyin</button>
+                  <button class="toggle-chip active" id="toggle-vi">Dịch Việt</button>
+                </div>
+              </div>
+            </div>
+
+            <!-- Right: Active Practice Mode -->
+            <div>
+              <!-- MODE 1: Shadowing (Transcript + Voice Recorder) -->
+              <div id="mode-shadowing" class="stack-col">
+                <div class="sketch-card">
+                  <div class="recorder-bar">
+                    <div style="display:flex; align-items:center; gap:8px;">
+                      <button class="btn btn-sm" id="btn-record">
+                        <span class="btn-rec-dot"></span>
+                        <span id="record-btn-label">Ghi âm đọc theo</span>
+                      </button>
+                      <button class="btn btn-sm" id="shadow-slow-btn">0.75x</button>
+                    </div>
+                    <span id="record-status" style="font-size:0.8rem; font-weight:700; color:var(--ink-500);">Ghi âm giọng bạn để nghe lại đối chiếu</span>
+                  </div>
+                  <audio id="user-audio-player" controls class="hidden" style="width:100%; height:36px; margin-top:10px;"></audio>
+                </div>
+
+                <div class="sketch-card">
+                  <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:10px;">
+                    <strong style="font-size:0.9rem; letter-spacing:0.04em;">BẢN CHÉP</strong>
+                    <span style="font-size:0.78rem; color:var(--ink-500); font-weight:700;">Bấm vào câu để nhảy tới</span>
+                  </div>
+                  <div id="transcript-list" class="transcript-list"></div>
+                </div>
+              </div>
+
+              <!-- MODE 2: Dictation (Nhai HSK Stacked Cards) -->
+              <div id="mode-dictation" class="stack-col hidden">
+                <div class="sketch-card">
+                  <div style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:8px; margin-bottom:8px;">
+                    <span id="dict-seg-label" style="font-size:0.85rem; font-weight:800; color:var(--ink-500);">Câu 1</span>
+                    <div style="display:flex; gap:6px;">
+                      <button class="toggle-chip active" id="dict-mode-hanzi">Chữ Hán</button>
+                      <button class="toggle-chip" id="dict-mode-pinyin">Pinyin</button>
+                    </div>
+                  </div>
+
+                  <div id="dict-vocab-preview" style="font-size:0.78rem; font-weight:800; color:var(--ink-500); margin-bottom:4px;"></div>
+                  <div id="dict-vi-hint" style="font-size:0.9rem; font-weight:700; color:var(--ink-700); margin-bottom:6px;"></div>
+
+                  <input
+                    type="text"
+                    id="dict-input"
+                    class="dictation-input"
+                    placeholder="Bấm BẮT ĐẦU nghe rồi gõ lại chữ Hán..."
+                    autocomplete="off"
+                  />
+
+                  <div style="display:flex; gap:8px; flex-wrap:wrap; align-items:center;">
+                    <button class="btn btn-primary" id="dict-play-btn">
+                      <svg class="ico" viewBox="0 0 24 24"><polygon points="6 4 20 12 6 20 6 4" fill="currentColor" stroke="none"/></svg>
+                      <span>BẮT ĐẦU</span>
+                    </button>
+                    <button class="btn btn-mustard" id="dict-check-btn">Kiểm tra</button>
+                    <button class="btn btn-sm" id="dict-slow-btn">0.75x</button>
+                    <button class="btn btn-sm" id="dict-hint-btn">Gợi ý</button>
+                    <button class="btn btn-sm" id="dict-reveal-btn">Đáp án</button>
+                    <button class="btn btn-sm" id="dict-next-btn">Câu tiếp</button>
+                  </div>
+                </div>
+
+                <div class="stat-row">
+                  <div class="stat-card">
+                    <div class="stat-label">
+                      <svg class="ico" viewBox="0 0 24 24" style="color:var(--terracotta);"><circle cx="12" cy="12" r="9"/><line x1="15" y1="9" x2="9" y2="15"/><line x1="9" y1="9" x2="15" y2="15"/></svg>
+                      <span>Lỗi sai</span>
+                    </div>
+                    <div class="stat-value" id="dict-stat-errors">0</div>
+                  </div>
+                  <div class="stat-card">
+                    <div class="stat-label">
+                      <svg class="ico" viewBox="0 0 24 24"><polyline points="1 4 1 10 7 10"/><path d="M3.51 15a9 9 0 1 0 2.13-9.36L1 10"/></svg>
+                      <span>Lượt phát lại</span>
+                    </div>
+                    <div class="stat-value" id="dict-stat-replays">0</div>
+                  </div>
+                </div>
+
+                <div class="sketch-card">
+                  <div class="stat-label">
+                    <svg class="ico" viewBox="0 0 24 24"><path d="M10.29 3.86L1.82 18a2 2 0 0 0 1.71 3h16.94a2 2 0 0 0 1.71-3L13.71 3.86a2 2 0 0 0-3.42 0z"/><line x1="12" y1="9" x2="12" y2="13"/><line x1="12" y1="17" x2="12.01" y2="17"/></svg>
+                    <span>Kết quả đối chiếu</span>
+                  </div>
+                  <div id="dict-result" style="font-size:0.9rem; color:var(--ink-700); margin-top:4px;">
+                    Hãy bắt đầu nghe và gõ lại câu bạn nghe được.
+                  </div>
+                </div>
+
+                <div class="sketch-card">
+                  <div class="stat-label">
+                    <svg class="ico" viewBox="0 0 24 24" style="color:var(--olive);"><circle cx="12" cy="12" r="9"/><circle cx="12" cy="12" r="4"/></svg>
+                    <span>Tiến độ bài học</span>
+                  </div>
+                  <div id="dict-progress-text" style="font-size:1.05rem; font-weight:800; margin-top:4px;">—</div>
+                </div>
+              </div>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <!-- VIEW 3: MISHEARD WORDS (TỪ SAI) -->
+      <section id="view-mistakes" class="view">
+        <div class="section-header">
+          <h1 class="section-heading">
+            <span class="heading-pill"></span>
+            <span>Từ nghe sai</span>
+            <span id="mistakes-count-badge" class="tag-badge">0</span>
+          </h1>
+          <div style="display:flex; gap:8px; flex-wrap:wrap; align-items:center;">
+            <input type="text" id="mistakes-search" class="form-control" placeholder="Tìm chữ, pinyin, câu..." style="width:200px;" />
+            <button class="btn btn-primary btn-sm" id="btn-open-add-mistake">
+              <svg class="ico" viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></svg>
+              <span>Thêm cụm từ</span>
+            </button>
+            <button class="btn btn-sm" id="btn-export-mistakes">
+              <svg class="ico" viewBox="0 0 24 24"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></svg>
+              <span>Xuất CSV</span>
+            </button>
+            <button class="btn btn-danger btn-sm" id="btn-clear-mistakes">Xóa tất cả</button>
+          </div>
+        </div>
+
+        <div id="mistakes-grid" class="video-grid"></div>
+        <div id="mistakes-empty" class="empty-state hidden">
+          <h3>Chưa có từ nghe sai nào</h3>
+          <p>Khi bạn luyện <strong>Nghe - Viết chính tả</strong>, các chữ nghe sai sẽ tự động được ghi lại tại đây để bạn ôn tập.</p>
+        </div>
+      </section>
+    </main>
+  </div>
+
+  <!-- MODAL: SHORTCUTS -->
+  <div id="modal-shortcuts" class="modal-backdrop">
+    <div class="modal" style="width:400px;">
+      <div style="display:flex; justify-content:space-between; align-items:center;">
+        <h2>Phím tắt luyện tập</h2>
+        <button class="btn btn-sm" data-close-modal="modal-shortcuts">Đóng</button>
+      </div>
+      <div style="display:flex; flex-direction:column; gap:10px; font-size:0.9rem; font-weight:700;">
+        <div style="display:flex; justify-content:space-between;"><span>Phát / Dừng video</span><kbd>Space</kbd></div>
+        <div style="display:flex; justify-content:space-between;"><span>Nghe lại câu hiện tại</span><span><kbd>R</kbd> / <kbd>Alt+R</kbd></span></div>
+        <div style="display:flex; justify-content:space-between;"><span>Câu trước / Câu sau</span><span><kbd>←</kbd> <kbd>→</kbd> / <kbd>Alt+←/→</kbd></span></div>
+        <div style="display:flex; justify-content:space-between;"><span>Kiểm tra chính tả</span><kbd>Enter</kbd></div>
+      </div>
+    </div>
+  </div>
+
+  <!-- MODAL: UPLOAD VIDEO + ZH & VI SUBTITLES -->
+  <div id="modal-upload" class="modal-backdrop">
+    <div class="modal">
+      <div style="display:flex; justify-content:space-between; align-items:center;">
+        <h2>Thêm video &amp; phụ đề</h2>
+        <button class="btn btn-sm" data-close-modal="modal-upload">Đóng</button>
+      </div>
+
+      <div class="form-group">
+        <label>Tên bài học (để trống sẽ lấy tên file video)</label>
+        <input type="text" id="upload-title" class="form-control" placeholder="Ví dụ: Tập 1 - Hội thoại đời sống" />
+      </div>
+
+      <div class="form-group">
+        <label>1. File Video / Audio (MP4, WebM, MKV, MP3...)</label>
+        <input type="file" id="upload-video" accept="video/*,audio/*" class="form-control" />
+      </div>
+
+      <div class="form-group">
+        <label>2. Phụ đề tiếng Trung (.srt hoặc .vtt) — Bắt buộc</label>
+        <input type="file" id="upload-srt-zh" accept=".srt,.vtt" class="form-control" />
+        <small style="color:var(--ink-500); font-weight:600;">Pinyin sẽ tự động được tạo offline từ phụ đề tiếng Trung.</small>
+      </div>
+
+      <div class="form-group">
+        <label>3. Phụ đề tiếng Việt (.srt hoặc .vtt) — Tùy chọn</label>
+        <input type="file" id="upload-srt-vi" accept=".srt,.vtt" class="form-control" />
+        <small style="color:var(--ink-500); font-weight:600;">Tự động khớp theo mốc thời gian với phụ đề tiếng Trung.</small>
+      </div>
+
+      <div id="upload-error" style="color:var(--terracotta); font-size:0.86rem; font-weight:800; margin-bottom:10px;"></div>
+
+      <div style="display:flex; justify-content:flex-end; gap:10px;">
+        <button class="btn" data-close-modal="modal-upload">Hủy</button>
+        <button class="btn btn-primary" id="btn-start-process">Tạo bài học</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- MODAL: RENAME VIDEO -->
+  <div id="modal-rename-video" class="modal-backdrop">
+    <div class="modal" style="width:420px;">
+      <div style="display:flex; justify-content:space-between; align-items:center;">
+        <h2>Đổi tên video</h2>
+        <button class="btn btn-sm" data-close-modal="modal-rename-video">Đóng</button>
+      </div>
+      <div class="form-group">
+        <label>Tên bài học mới</label>
+        <input type="text" id="rename-video-input" class="form-control" placeholder="Nhập tên mới..." />
+      </div>
+      <div style="display:flex; justify-content:flex-end; gap:10px;">
+        <button class="btn" data-close-modal="modal-rename-video">Hủy</button>
+        <button class="btn btn-primary" id="btn-save-rename">Lưu</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- MODAL: ADD MISTAKE MANUALLY -->
+  <div id="modal-add-mistake" class="modal-backdrop">
+    <div class="modal" style="width:440px;">
+      <div style="display:flex; justify-content:space-between; align-items:center;">
+        <h2>Thêm cụm từ nghe sai</h2>
+        <button class="btn btn-sm" data-close-modal="modal-add-mistake">Đóng</button>
+      </div>
+      <div class="form-group">
+        <label>Cụm từ tiếng Trung</label>
+        <input type="text" id="manual-mistake-word" class="form-control" placeholder="Ví dụ: 世界" />
+      </div>
+      <div class="form-group">
+        <label>Câu ví dụ (tùy chọn)</label>
+        <input type="text" id="manual-mistake-sentence" class="form-control" placeholder="Ví dụ: 世界上有两个我" />
+      </div>
+      <div class="form-group">
+        <label>Nghĩa tiếng Việt (tùy chọn)</label>
+        <input type="text" id="manual-mistake-vi" class="form-control" placeholder="Ví dụ: Thế gian này có hai con người trong tôi" />
+      </div>
+      <div style="display:flex; justify-content:flex-end; gap:10px;">
+        <button class="btn" data-close-modal="modal-add-mistake">Hủy</button>
+        <button class="btn btn-primary" id="btn-save-manual-mistake">Lưu vào Từ sai</button>
+      </div>
+    </div>
+  </div>
+
+  <script type="module" src="./app.js?v=19"></script>
+</body>
+</html>
