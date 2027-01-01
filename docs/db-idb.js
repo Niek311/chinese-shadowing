@@ -246,6 +246,10 @@ export const StudioDB = {
     return tx("mistakes", "readwrite", (s) => s.clear());
   },
 
+  async putMistakeRaw(item) {
+    return tx("mistakes", "readwrite", (s) => s.put(item));
+  },
+
   async saveVocabFileHandle(handle) {
     return tx("handles", "readwrite", (s) => s.put({ key: "vocabFile", handle }));
   },

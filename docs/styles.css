@@ -1214,6 +1214,19 @@ svg.ico-lg {
   padding: 20px 22px;
 }
 
+.modal-wide {
+  width: 860px;
+}
+
+.sync-history-box {
+  background: var(--paper-white);
+  border: 1.5px solid var(--ink-300);
+  border-radius: 8px;
+  padding: 10px 12px;
+  margin-bottom: 14px;
+  font-size: 0.84rem;
+}
+
 .modal h2 {
   margin: 0 0 14px;
   font-size: 1.15rem;

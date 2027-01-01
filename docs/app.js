@@ -1,4 +1,4 @@
-import { StudioDB } from "./db-idb.js?v=19";
+import { StudioDB } from "./db-idb.js?v=30";
 
 /* ==================== State ==================== */
 let currentVideo = null;
@@ -45,6 +45,46 @@ let hsk3Map = {};
 let manggoVocabLoaded = false;
 let manggoServerConnected = false;
 const MANGGO_LS_KEY = "manggo_vocab_cache_v1";
+
+// Library HSK Popup state
+let libHskVideo = null;
+let libHskLevel = "ALL";
+let libHskStatus = "all";
+let libHskFiltered = [];
+let libHskRendered = 0;
+
+// GitHub Sync settings
+const SYNC_LS_KEY = "github_sync_cfg_v1";
+function loadSyncCfg() {
+  try {
+    const raw = localStorage.getItem(SYNC_LS_KEY);
+    return {
+      repo: "Niek311/chinese-shadowing-sync",
+      token: "",
+      lastLocalPush: "",
+      lastRemoteUpdated: "",
+      ...(raw ? JSON.parse(raw) : {}),
+    };
+  } catch {
+    return { repo: "Niek311/chinese-shadowing-sync", token: "", lastLocalPush: "", lastRemoteUpdated: "" };
+  }
+}
+function saveSyncCfg(cfg) {
+  try {
+    localStorage.setItem(SYNC_LS_KEY, JSON.stringify(cfg));
+  } catch {}
+}
+function formatDateTimeVi(iso) {
+  if (!iso) return "Chưa lưu lần nào";
+  try {
+    const d = new Date(iso);
+    if (Number.isNaN(d.getTime())) return iso;
+    const p = (n) => String(n).padStart(2, "0");
+    return `${p(d.getDate())}/${p(d.getMonth() + 1)}/${d.getFullYear()} ${p(d.getHours())}:${p(d.getMinutes())}:${p(d.getSeconds())}`;
+  } catch {
+    return iso;
+  }
+}
 
 /* ==================== Helpers ==================== */
 const $ = (sel) => document.querySelector(sel);
@@ -526,7 +566,7 @@ async function renderLibrary() {
     btn.addEventListener("click", () => openStudio(btn.dataset.openVid, "shadowing"))
   );
   grid.querySelectorAll("[data-hsk-vid]").forEach((btn) =>
-    btn.addEventListener("click", () => openStudio(btn.dataset.hskVid, "hsk"))
+    btn.addEventListener("click", () => openLibraryHskModal(btn.dataset.hskVid))
   );
   grid.querySelectorAll("[data-rename-vid]").forEach((btn) =>
     btn.addEventListener("click", async () => {
@@ -598,15 +638,15 @@ async function openStudio(videoId, initialMode = "shadowing") {
 /* ==================== Per-Video HSK 3.0 Vocabulary Summary ==================== */
 const HSK_LEVEL_ORDER = ["HSK 1", "HSK 2", "HSK 3", "HSK 4", "HSK 5", "HSK 6", "HSK 7-9"];
 
-function computeVideoHskSummary() {
-  if (!currentVideo || !currentVideo.segments.length) return [];
-  const cacheKey = `${currentVideo.id}:${currentVideo.segments.length}:${vocabDataVersion}`;
+function computeHskForVideo(video) {
+  if (!video || !Array.isArray(video.segments) || !video.segments.length) return [];
+  const cacheKey = `${video.id}:${video.segments.length}:${vocabDataVersion}`;
   if (cachedVideoHsk.key === cacheKey) {
     return cachedVideoHsk.items;
   }
   const map = new Map();
 
-  currentVideo.segments.forEach((seg, segIdx) => {
+  video.segments.forEach((seg, segIdx) => {
     const tokens = tokenizeWithDict(seg.text);
     for (const w of tokens) {
       const lvl = hsk3Map[w];
@@ -641,6 +681,97 @@ function computeVideoHskSummary() {
   });
   cachedVideoHsk = { key: cacheKey, items };
   return items;
+}
+
+function computeVideoHskSummary() {
+  return computeHskForVideo(currentVideo);
+}
+
+async function openLibraryHskModal(videoId) {
+  const video = await StudioDB.getVideo(videoId);
+  if (!video) return;
+  libHskVideo = video;
+  libHskLevel = "ALL";
+  libHskStatus = "all";
+  $("#lib-hsk-title").textContent = `Từ vựng HSK 3.0 · ${video.title}`;
+  $("#lib-hsk-search").value = "";
+  $$("[data-lib-hsk-status]").forEach((b) =>
+    b.classList.toggle("active", b.dataset.libHskStatus === "all")
+  );
+  $("#modal-lib-hsk").classList.add("open");
+  renderLibraryHskModal();
+}
+
+function appendNextLibHskPage() {
+  const grid = $("#lib-hsk-grid");
+  const nextSlice = libHskFiltered.slice(libHskRendered, libHskRendered + HSK_PAGE_SIZE);
+  if (!nextSlice.length) return;
+  const oldMore = grid.querySelector(".hsk-more-wrap");
+  if (oldMore) oldMore.remove();
+  grid.insertAdjacentHTML("beforeend", nextSlice.map(buildHskCardHtml).join(""));
+  libHskRendered += nextSlice.length;
+  const remaining = libHskFiltered.length - libHskRendered;
+  if (remaining > 0) {
+    grid.insertAdjacentHTML(
+      "beforeend",
+      `<div class="hsk-more-wrap" style="grid-column:1/-1; text-align:center; padding:8px 0;">
+        <button class="btn" data-lib-hsk-more="1">Hiện thêm ${Math.min(HSK_PAGE_SIZE, remaining)} từ (còn ${remaining} từ)</button>
+      </div>`
+    );
+  }
+}
+
+function renderLibraryHskModal() {
+  if (!libHskVideo) return;
+  const allItems = computeHskForVideo(libHskVideo);
+  const statusItems = allItems.filter((it) => {
+    if (libHskStatus === "new" && it.seen) return false;
+    if (libHskStatus === "seen" && !it.seen) return false;
+    return true;
+  });
+
+  $("#lib-hsk-total-badge").textContent = `${statusItems.length} từ`;
+  const levelCounts = {};
+  for (const it of statusItems) {
+    levelCounts[it.hsk] = (levelCounts[it.hsk] || 0) + 1;
+  }
+  if (libHskLevel !== "ALL" && !levelCounts[libHskLevel]) {
+    libHskLevel = "ALL";
+  }
+
+  $("#lib-hsk-level-filters").innerHTML = [
+    `<button class="toggle-chip ${libHskLevel === "ALL" ? "active" : ""}" data-lib-hsk-lvl="ALL">Tất cả (${statusItems.length})</button>`,
+    ...HSK_LEVEL_ORDER.filter((lvl) => levelCounts[lvl] > 0).map(
+      (lvl) =>
+        `<button class="toggle-chip ${libHskLevel === lvl ? "active" : ""}" data-lib-hsk-lvl="${lvl}">${lvl} (${levelCounts[lvl]})</button>`
+    ),
+  ].join("");
+
+  const q = ($("#lib-hsk-search").value || "").trim().toLowerCase();
+  libHskFiltered = statusItems.filter((it) => {
+    if (libHskLevel !== "ALL" && it.hsk !== libHskLevel) return false;
+    if (
+      q &&
+      !it.word.includes(q) &&
+      !(it.pinyin || "").toLowerCase().includes(q) &&
+      !(it.meaning || "").toLowerCase().includes(q)
+    ) {
+      return false;
+    }
+    return true;
+  });
+
+  const grid = $("#lib-hsk-grid");
+  const empty = $("#lib-hsk-empty");
+  grid.innerHTML = "";
+  libHskRendered = 0;
+
+  if (!libHskFiltered.length) {
+    empty.classList.remove("hidden");
+    return;
+  }
+  empty.classList.add("hidden");
+  appendNextLibHskPage();
 }
 
 function buildHskCardHtml(it) {
@@ -1544,10 +1675,373 @@ async function handleCreateLesson() {
   }
 }
 
+/* ==================== GitHub Cloud Sync ==================== */
+function arrayBufferToBase64(buf) {
+  const bytes = new Uint8Array(buf);
+  let binary = "";
+  const chunkSize = 0x8000;
+  for (let i = 0; i < bytes.length; i += chunkSize) {
+    binary += String.fromCharCode(...bytes.subarray(i, i + chunkSize));
+  }
+  return btoa(binary);
+}
+
+function base64ToUint8Array(b64) {
+  const clean = b64.replace(/\s/g, "");
+  const bin = atob(clean);
+  const arr = new Uint8Array(bin.length);
+  for (let i = 0; i < bin.length; i++) arr[i] = bin.charCodeAt(i);
+  return arr;
+}
+
+function utf8ToBase64(str) {
+  const bytes = new TextEncoder().encode(str);
+  return arrayBufferToBase64(bytes.buffer);
+}
+
+function base64ToUtf8(b64) {
+  return new TextDecoder("utf-8").decode(base64ToUint8Array(b64));
+}
+
+async function ghGetFile(repo, token, path) {
+  const hdrs = {
+    Authorization: `Bearer ${token}`,
+    Accept: "application/vnd.github+json",
+  };
+  const resp = await fetch(`https://api.github.com/repos/${repo}/contents/${path}?t=${Date.now()}`, {
+    headers: hdrs,
+  });
+  if (resp.status === 404) return null;
+  if (!resp.ok) {
+    const err = await resp.text();
+    throw new Error(`GitHub (${resp.status}): ${err.slice(0, 140)}`);
+  }
+  const meta = await resp.json();
+  if (meta.content && meta.encoding === "base64") {
+    return { sha: meta.sha, base64: meta.content };
+  }
+  // Files > 1MB: fetch raw content via Git Blobs API
+  if (meta.sha) {
+    const blobResp = await fetch(
+      `https://api.github.com/repos/${repo}/git/blobs/${meta.sha}`,
+      { headers: hdrs }
+    );
+    if (!blobResp.ok) throw new Error(`Lỗi tải blob (${blobResp.status})`);
+    const blobJson = await blobResp.json();
+    return { sha: meta.sha, base64: blobJson.content };
+  }
+  return { sha: meta.sha, base64: "" };
+}
+
+async function ghPutFile(repo, token, path, base64Content, message, existingSha = null) {
+  const hdrs = {
+    Authorization: `Bearer ${token}`,
+    Accept: "application/vnd.github+json",
+    "Content-Type": "application/json",
+  };
+  let sha = existingSha;
+  if (sha === null) {
+    const chk = await fetch(`https://api.github.com/repos/${repo}/contents/${path}`, { headers: hdrs });
+    if (chk.ok) {
+      const m = await chk.json();
+      sha = m.sha;
+    }
+  }
+  const body = { message, content: base64Content };
+  if (sha) body.sha = sha;
+
+  const resp = await fetch(`https://api.github.com/repos/${repo}/contents/${path}`, {
+    method: "PUT",
+    headers: hdrs,
+    body: JSON.stringify(body),
+  });
+  if (!resp.ok) {
+    const err = await resp.text();
+    throw new Error(`Lỗi lưu ${path} (${resp.status}): ${err.slice(0, 150)}`);
+  }
+  return await resp.json();
+}
+
+function getSyncInputs() {
+  const repo = ($("#sync-repo-input").value || "").trim();
+  const token = ($("#sync-token-input").value || "").trim();
+  const cfg = loadSyncCfg();
+  cfg.repo = repo || cfg.repo;
+  cfg.token = token;
+  saveSyncCfg(cfg);
+  return { repo: cfg.repo, token: cfg.token, cfg };
+}
+
+async function checkRemoteSyncMeta() {
+  const { repo, token, cfg } = getSyncInputs();
+  const statusEl = $("#sync-status-msg");
+  if (!repo || !token) {
+    statusEl.textContent = "Vui lòng nhập Repository và GitHub Token.";
+    return;
+  }
+  statusEl.textContent = "Đang kiểm tra bản mới nhất trên GitHub...";
+  try {
+    const file = await ghGetFile(repo, token, "sync-state.json");
+    if (!file) {
+      $("#sync-last-remote").textContent = "Chưa có dữ liệu trên GitHub";
+      statusEl.textContent = "Repo sẵn sàng — bạn có thể bấm Lưu lên GitHub.";
+      return;
+    }
+    const parsed = JSON.parse(base64ToUtf8(file.base64));
+    cfg.lastRemoteUpdated = parsed.updatedAt || "";
+    saveSyncCfg(cfg);
+    $("#sync-last-remote").textContent = formatDateTimeVi(parsed.updatedAt);
+    statusEl.textContent = `Trên GitHub đang có ${parsed.videos?.length || 0} video và ${parsed.mistakes?.length || 0} từ sai.`;
+  } catch (err) {
+    statusEl.textContent = "Lỗi kiểm tra: " + err.message;
+  }
+}
+
+async function pushToGitHub() {
+  const { repo, token, cfg } = getSyncInputs();
+  const statusEl = $("#sync-status-msg");
+  if (!repo || !token) {
+    statusEl.textContent = "Vui lòng nhập Repository và GitHub Token trước.";
+    return;
+  }
+  const includeMedia = $("#sync-include-media").checked;
+  const includeVocab = $("#sync-include-vocab").checked;
+  const pushBtn = $("#btn-sync-push");
+  const pullBtn = $("#btn-sync-pull");
+  pushBtn.disabled = true;
+  pullBtn.disabled = true;
+
+  try {
+    const videos = await StudioDB.listVideos();
+    const mistakes = await StudioDB.listMistakes();
+    const mediaManifest = {};
+
+    if (includeMedia) {
+      for (let i = 0; i < videos.length; i++) {
+        const v = videos[i];
+        const blob = await StudioDB.getMediaBlob(v.id);
+        if (!blob) continue;
+        const sizeMB = blob.size / (1024 * 1024);
+        if (sizeMB > 48) {
+          statusEl.textContent = `Bỏ qua file video "${v.title}" (${sizeMB.toFixed(1)} MB > 48 MB)...`;
+          continue;
+        }
+        const mediaPath = `media/${v.id}.bin`;
+        mediaManifest[v.id] = { path: mediaPath, mimeType: blob.type || "video/mp4", size: blob.size };
+        statusEl.textContent = `Đang kiểm tra video ${i + 1}/${videos.length}: ${v.title}...`;
+        // Check if media file already exists on GitHub -> skip re-upload!
+        const chk = await fetch(`https://api.github.com/repos/${repo}/contents/${mediaPath}`, {
+          headers: { Authorization: `Bearer ${token}`, Accept: "application/vnd.github+json" },
+        });
+        if (chk.ok) continue;
+
+        statusEl.textContent = `Đang tải video ${i + 1}/${videos.length} lên GitHub (${sizeMB.toFixed(1)} MB)...`;
+        const b64 = arrayBufferToBase64(await blob.arrayBuffer());
+        await ghPutFile(repo, token, mediaPath, b64, `Upload media ${v.id}`, "");
+      }
+    }
+
+    const nowIso = new Date().toISOString();
+    const payload = {
+      version: 1,
+      updatedAt: nowIso,
+      videos,
+      mistakes,
+      mediaManifest,
+      manggoVocab: includeVocab && manggoVocabLoaded ? manggoVocab : null,
+    };
+
+    statusEl.textContent = "Đang lưu tiến độ học, lịch sử chép & từ sai lên GitHub...";
+    await ghPutFile(
+      repo,
+      token,
+      "sync-state.json",
+      utf8ToBase64(JSON.stringify(payload)),
+      `Sync learning progress ${formatDateTimeVi(nowIso)}`
+    );
+
+    cfg.lastLocalPush = nowIso;
+    cfg.lastRemoteUpdated = nowIso;
+    saveSyncCfg(cfg);
+    $("#sync-last-local").textContent = formatDateTimeVi(nowIso);
+    $("#sync-last-remote").textContent = formatDateTimeVi(nowIso);
+    statusEl.textContent = `Hoàn tất! Đã lưu lên GitHub lúc ${formatDateTimeVi(nowIso)}.`;
+  } catch (err) {
+    statusEl.textContent = "Lỗi lưu lên GitHub: " + err.message;
+  } finally {
+    pushBtn.disabled = false;
+    pullBtn.disabled = false;
+  }
+}
+
+async function pullFromGitHub() {
+  const { repo, token, cfg } = getSyncInputs();
+  const statusEl = $("#sync-status-msg");
+  if (!repo || !token) {
+    statusEl.textContent = "Vui lòng nhập Repository và GitHub Token trước.";
+    return;
+  }
+  const includeMedia = $("#sync-include-media").checked;
+  const pushBtn = $("#btn-sync-push");
+  const pullBtn = $("#btn-sync-pull");
+  pushBtn.disabled = true;
+  pullBtn.disabled = true;
+
+  try {
+    statusEl.textContent = "Đang tải dữ liệu học từ GitHub...";
+    const file = await ghGetFile(repo, token, "sync-state.json");
+    if (!file) {
+      statusEl.textContent = "Chưa có dữ liệu sync-state.json trên GitHub.";
+      return;
+    }
+    const data = JSON.parse(base64ToUtf8(file.base64));
+    const videos = Array.isArray(data.videos) ? data.videos : [];
+    const mistakes = Array.isArray(data.mistakes) ? data.mistakes : [];
+    const mediaManifest = data.mediaManifest || {};
+
+    // Restore videos + missing media blobs
+    for (let i = 0; i < videos.length; i++) {
+      const v = videos[i];
+      let mediaBlob = await StudioDB.getMediaBlob(v.id);
+      const mInfo = mediaManifest[v.id];
+      if (includeMedia && !mediaBlob && mInfo?.path) {
+        statusEl.textContent = `Đang tải video ${i + 1}/${videos.length}: ${v.title}...`;
+        const mFile = await ghGetFile(repo, token, mInfo.path);
+        if (mFile?.base64) {
+          mediaBlob = new Blob([base64ToUint8Array(mFile.base64)], {
+            type: mInfo.mimeType || "video/mp4",
+          });
+        }
+      }
+      await StudioDB.saveVideo(v, mediaBlob || null);
+    }
+
+    // Restore mistakes
+    for (const m of mistakes) {
+      if (m?.word) await StudioDB.putMistakeRaw(m);
+    }
+
+    // Restore vocabulary snapshot if present and not already live-connected locally
+    if (data.manggoVocab && !manggoServerConnected) {
+      manggoVocab = data.manggoVocab;
+      manggoVocabLoaded = true;
+      vocabDataVersion++;
+      cachedVideoHsk = { key: null, items: [] };
+      libraryHskCache.clear();
+      try {
+        localStorage.setItem(MANGGO_LS_KEY, JSON.stringify(manggoVocab));
+      } catch {}
+      updateVocabBadge();
+    }
+
+    cfg.lastRemoteUpdated = data.updatedAt || "";
+    saveSyncCfg(cfg);
+    $("#sync-last-remote").textContent = formatDateTimeVi(data.updatedAt);
+
+    await renderLibrary();
+    if ($("#view-mistakes").classList.contains("active")) renderMistakes();
+    statusEl.textContent = `Đã nhập xong ${videos.length} video & ${mistakes.length} từ sai (bản lưu lúc ${formatDateTimeVi(data.updatedAt)}).`;
+  } catch (err) {
+    statusEl.textContent = "Lỗi tải từ GitHub: " + err.message;
+  } finally {
+    pushBtn.disabled = false;
+    pullBtn.disabled = false;
+  }
+}
+
 /* ==================== Wire Events & Boot ==================== */
 function bindEvents() {
   $("#btn-home").addEventListener("click", () => switchView("library"));
   $("#btn-back-library").addEventListener("click", () => switchView("library"));
+  $("#btn-open-sync").addEventListener("click", () => {
+    const cfg = loadSyncCfg();
+    $("#sync-repo-input").value = cfg.repo || "Niek311/chinese-shadowing-sync";
+    $("#sync-token-input").value = cfg.token || "";
+    $("#sync-last-local").textContent = formatDateTimeVi(cfg.lastLocalPush);
+    $("#sync-last-remote").textContent = cfg.lastRemoteUpdated
+      ? formatDateTimeVi(cfg.lastRemoteUpdated)
+      : "Chưa kiểm tra";
+    $("#sync-status-msg").textContent = "";
+    $("#modal-sync").classList.add("open");
+  });
+  $("#btn-sync-check").addEventListener("click", checkRemoteSyncMeta);
+  $("#btn-sync-push").addEventListener("click", pushToGitHub);
+  $("#btn-sync-pull").addEventListener("click", pullFromGitHub);
+
+  // Library HSK 3.0 Popup controls
+  let libHskSearchTimer = null;
+  $("#lib-hsk-search").addEventListener("input", () => {
+    clearTimeout(libHskSearchTimer);
+    libHskSearchTimer = setTimeout(renderLibraryHskModal, 120);
+  });
+  $$("[data-lib-hsk-status]").forEach((btn) =>
+    btn.addEventListener("click", () => {
+      libHskStatus = btn.dataset.libHskStatus;
+      $$("[data-lib-hsk-status]").forEach((b) =>
+        b.classList.toggle("active", b.dataset.libHskStatus === libHskStatus)
+      );
+      renderLibraryHskModal();
+    })
+  );
+  $("#lib-hsk-level-filters").addEventListener("click", (e) => {
+    const btn = e.target.closest("[data-lib-hsk-lvl]");
+    if (!btn) return;
+    libHskLevel = btn.dataset.libHskLvl;
+    renderLibraryHskModal();
+  });
+  $("#lib-hsk-grid").addEventListener("click", async (e) => {
+    if (e.target.closest("[data-lib-hsk-more]")) {
+      appendNextLibHskPage();
+      return;
+    }
+    const speakBtn = e.target.closest("[data-hsk-speak]");
+    if (speakBtn) {
+      speakChinese(speakBtn.dataset.hskSpeak);
+      return;
+    }
+    const jumpBtn = e.target.closest("[data-hsk-jump]");
+    if (jumpBtn && libHskVideo) {
+      const idx = Number(jumpBtn.dataset.hskJump || 0);
+      const vidId = libHskVideo.id;
+      $("#modal-lib-hsk").classList.remove("open");
+      await openStudio(vidId, "shadowing");
+      selectSegment(idx, true);
+      return;
+    }
+    const card = e.target.closest(".hsk-word-card");
+    if (card) {
+      const m = card.querySelector(".hsk-word-meaning");
+      if (m) m.classList.toggle("hidden");
+    }
+  });
+  $("#btn-export-lib-hsk").addEventListener("click", () => {
+    if (!libHskVideo) return;
+    const items = computeHskForVideo(libHskVideo);
+    if (!items.length) return;
+    const csv = [
+      "Word,HSK,Pinyin,VideoCount,Status,Meaning,Example",
+      ...items.map((it) =>
+        [
+          it.word,
+          it.hsk,
+          it.pinyin,
+          it.videoCount,
+          it.seen ? `Đã gặp (x${it.vocabCount})` : "Từ mới",
+          it.meaning,
+          it.example,
+        ]
+          .map((x) => `"${String(x || "").replace(/"/g, '""')}"`)
+          .join(",")
+      ),
+    ].join("\n");
+    const blob = new Blob(["\uFEFF" + csv], { type: "text/csv;charset=utf-8" });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement("a");
+    a.href = url;
+    a.download = `${libHskVideo.title || "video"}-hsk3.csv`;
+    a.click();
+    URL.revokeObjectURL(url);
+  });
   $("#btn-pick-vocab").addEventListener("click", pickVocabularyFile);
   $("#btn-refresh-vocab").addEventListener("click", refreshVocabularyFile);
   $("#manggo-json-input").addEventListener("change", async (e) => {
