@@ -172,7 +172,10 @@
                     <strong style="font-size:0.9rem;">Lịch sử đã chép</strong>
                     <span id="dict-history-count" class="tag-badge">0</span>
                   </div>
-                  <button class="btn btn-sm" id="btn-toggle-dict-history">Ẩn</button>
+                  <div style="display:flex; gap:6px;">
+                    <button class="btn btn-sm" id="btn-reset-dict-history" title="Xóa lịch sử chép chính tả của bài này để làm lại từ đầu">Làm lại</button>
+                    <button class="btn btn-sm" id="btn-toggle-dict-history">Ẩn</button>
+                  </div>
                 </div>
                 <div id="dict-history-list" class="dict-history-list"></div>
               </div>
@@ -433,6 +436,6 @@
     </div>
   </div>
 
-  <script type="module" src="./app.js?v=23"></script>
+  <script type="module" src="./app.js?v=24"></script>
 </body>
 </html>

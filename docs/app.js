@@ -604,6 +604,10 @@ function renderDictationHistory() {
   listEl.querySelectorAll(".dh-item").forEach((el) =>
     el.addEventListener("click", () => selectSegment(Number(el.dataset.dhIdx), true))
   );
+  const activeEl = listEl.querySelector(".dh-item.active");
+  if (activeEl) {
+    activeEl.scrollIntoView({ block: "nearest" });
+  }
 }
 
 function renderTranscript() {
@@ -1093,25 +1097,17 @@ async function checkDictation() {
     })
   );
 
-  // Persist dictation attempt diff on the segment (preserve first mistake diff if later corrected)
-  const hadPreviousErrorLog =
-    seg.dictation_log && Array.isArray(seg.dictation_log.chars) && seg.dictation_log.chars.some((c) => !c.ok);
-  if (!hadPreviousErrorLog || !allCorrect) {
-    seg.dictation_log = {
-      chars: charStatus.map((s) => ({ char: s.char, ok: s.ok, typed: s.typed })),
-    };
-  }
-  if (allCorrect) {
-    seg.dictation_done = true;
-  }
+  // Always save the latest dictation attempt for this sentence (1 record per actual sentence)
+  seg.dictation_log = {
+    chars: charStatus.map((s) => ({ char: s.char, ok: s.ok, typed: s.typed })),
+  };
+  seg.dictation_done = allCorrect;
   await StudioDB.updateVideo(currentVideo);
   renderTranscript();
   renderDictationHistory();
-  if (allCorrect) {
-    const doneCount = currentVideo.segments.filter((s) => s.dictation_done).length;
-    $("#dict-progress-text").textContent = `${doneCount} / ${currentVideo.segments.length} câu đã hoàn thành`;
-    $("#dict-seg-label").textContent = `Câu ${activeSegIdx + 1} / ${currentVideo.segments.length} · Hoàn thành`;
-  }
+  const doneCount = currentVideo.segments.filter((s) => s.dictation_done).length;
+  $("#dict-progress-text").textContent = `${doneCount} / ${currentVideo.segments.length} câu đã hoàn thành`;
+  $("#dict-seg-label").textContent = `Câu ${activeSegIdx + 1} / ${currentVideo.segments.length}${allCorrect ? " · Hoàn thành" : ""}`;
 }
 
 /* ==================== Mistakes View (Từ nghe sai) ==================== */
@@ -1437,10 +1433,27 @@ function bindEvents() {
     })
   );
 
-  // Toggle Dictation History panel
+  // Toggle & Reset Dictation History panel
   $("#btn-toggle-dict-history").addEventListener("click", () => {
     showDictHistory = !showDictHistory;
     renderDictationHistory();
+  });
+  $("#btn-reset-dict-history").addEventListener("click", async () => {
+    if (!currentVideo) return;
+    if (!confirm("Xóa toàn bộ lịch sử chép chính tả của bài này để làm lại từ Câu 1? (Danh sách Từ sai vẫn được giữ nguyên)")) {
+      return;
+    }
+    currentVideo.segments.forEach((s) => {
+      delete s.dictation_log;
+      s.dictation_done = false;
+    });
+    dictErrorCount = 0;
+    dictReplayCount = 0;
+    $("#dict-stat-errors").textContent = "0";
+    $("#dict-stat-replays").textContent = "0";
+    await StudioDB.updateVideo(currentVideo);
+    renderTranscript();
+    selectSegment(0, false);
   });
 
   // Recorder
