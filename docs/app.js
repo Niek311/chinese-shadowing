@@ -106,7 +106,11 @@ function applyParsedVocabJson(rawText, persistCache = true) {
     } catch {}
   }
   updateVocabBadge();
-  if (currentVideo) selectSegment(activeSegIdx, false);
+  if ($("#view-library").classList.contains("active")) renderLibrary();
+  if (currentVideo) {
+    if (activeMode === "hsk") renderVideoHskSummary();
+    else updateSubtitleVisibility();
+  }
 }
 
 async function loadStaticHsk3() {
@@ -115,7 +119,8 @@ async function loadStaticHsk3() {
     const resp = await fetch("./data/hsk3.json");
     if (resp.ok) {
       hsk3Map = await resp.json();
-      if (currentVideo) selectSegment(activeSegIdx, false);
+      if ($("#view-library").classList.contains("active")) renderLibrary();
+      if (currentVideo && activeMode === "hsk") renderVideoHskSummary();
     }
   } catch {}
 }
@@ -197,7 +202,8 @@ async function loadManggoVocab() {
         manggoVocabLoaded = true;
         manggoServerConnected = true;
         updateVocabBadge();
-        if (currentVideo) selectSegment(activeSegIdx, false);
+        if ($("#view-library").classList.contains("active")) renderLibrary();
+        if (currentVideo && activeMode === "hsk") renderVideoHskSummary();
         return true;
       }
     }
@@ -415,6 +421,26 @@ function switchView(viewName) {
   if (viewName === "mistakes") renderMistakes();
 }
 
+function countVideoHskStats(video) {
+  if (!video || !Array.isArray(video.segments) || !Object.keys(hsk3Map).length) {
+    return null;
+  }
+  const unique = new Set();
+  for (const seg of video.segments) {
+    for (const w of tokenizeWithDict(seg.text)) {
+      const lvl = hsk3Map[w];
+      if (lvl && lvl !== "Non-HSK") unique.add(w);
+    }
+  }
+  let newCount = 0;
+  if (manggoVocabLoaded) {
+    for (const w of unique) {
+      if (!manggoVocab[w]) newCount++;
+    }
+  }
+  return { total: unique.size, newCount };
+}
+
 /* ==================== Library View ==================== */
 async function renderLibrary() {
   const videos = await StudioDB.listVideos();
@@ -433,6 +459,10 @@ async function renderLibrary() {
       const total = v.segments?.length || 0;
       const done = (v.segments || []).filter((s) => s.dictation_done).length;
       const pct = total ? Math.round((done / total) * 100) : 0;
+      const hskStats = countVideoHskStats(v);
+      const hskMeta = hskStats
+        ? `<span>HSK 3.0: ${hskStats.total} từ${manggoVocabLoaded ? ` (${hskStats.newCount} mới)` : ""}</span>`
+        : "";
 
       return `
       <div class="video-card" data-vid="${v.id}">
@@ -446,6 +476,7 @@ async function renderLibrary() {
             ${formatTime(v.duration)}
           </span>
           <span>Chính tả: ${done}/${total}</span>
+          ${hskMeta}
         </div>
         <div class="progress-bar-wrap">
           <div class="progress-bar-fill" style="width:${pct}%"></div>
@@ -572,16 +603,27 @@ function computeVideoHskSummary() {
 function renderVideoHskSummary() {
   if (!currentVideo) return;
   const allItems = computeVideoHskSummary();
-  $("#hsk-total-badge").textContent = `${allItems.length} từ`;
 
-  // Level filter pills
+  // Filter by status (all / new / seen) FIRST so HSK 1..7-9 counts update dynamically!
+  const statusItems = allItems.filter((it) => {
+    if (hskFilterStatus === "new" && it.seen) return false;
+    if (hskFilterStatus === "seen" && !it.seen) return false;
+    return true;
+  });
+
+  $("#hsk-total-badge").textContent = `${statusItems.length} từ`;
+
   const levelCounts = {};
-  for (const it of allItems) {
+  for (const it of statusItems) {
     levelCounts[it.hsk] = (levelCounts[it.hsk] || 0) + 1;
   }
+  if (hskFilterLevel !== "ALL" && !levelCounts[hskFilterLevel]) {
+    hskFilterLevel = "ALL";
+  }
+
   const filtersEl = $("#hsk-level-filters");
   filtersEl.innerHTML = [
-    `<button class="toggle-chip ${hskFilterLevel === "ALL" ? "active" : ""}" data-hsk-lvl="ALL">Tất cả (${allItems.length})</button>`,
+    `<button class="toggle-chip ${hskFilterLevel === "ALL" ? "active" : ""}" data-hsk-lvl="ALL">Tất cả (${statusItems.length})</button>`,
     ...HSK_LEVEL_ORDER.filter((lvl) => levelCounts[lvl] > 0).map(
       (lvl) =>
         `<button class="toggle-chip ${hskFilterLevel === lvl ? "active" : ""}" data-hsk-lvl="${lvl}">${lvl} (${levelCounts[lvl]})</button>`
@@ -595,12 +637,10 @@ function renderVideoHskSummary() {
     })
   );
 
-  // Filter items
+  // Filter by selected level & search query
   const q = ($("#hsk-search").value || "").trim().toLowerCase();
-  const filtered = allItems.filter((it) => {
+  const filtered = statusItems.filter((it) => {
     if (hskFilterLevel !== "ALL" && it.hsk !== hskFilterLevel) return false;
-    if (hskFilterStatus === "new" && it.seen) return false;
-    if (hskFilterStatus === "seen" && !it.seen) return false;
     if (
       q &&
       !it.word.includes(q) &&
@@ -622,9 +662,15 @@ function renderVideoHskSummary() {
   empty.classList.add("hidden");
 
   grid.innerHTML = filtered
-    .map(
-      (it) => `
-      <div class="hsk-word-card ${!it.seen && manggoVocabLoaded ? "is-new" : ""}">
+    .map((it) => {
+      const detailParts = [
+        it.han_viet ? `[${it.han_viet.toUpperCase()}]` : "",
+        it.meaning || "Chưa có nghĩa trong file từ vựng",
+      ]
+        .filter(Boolean)
+        .join(" · ");
+      return `
+      <div class="hsk-word-card ${!it.seen && manggoVocabLoaded ? "is-new" : ""}" title="Bấm vào thẻ để xem/ẩn nghĩa">
         <div class="hsk-word-top">
           <div>
             <div class="hsk-word-text">${escapeHtml(it.word)}</div>
@@ -641,9 +687,9 @@ function renderVideoHskSummary() {
             }
           </div>
         </div>
-        ${it.meaning ? `<div class="hsk-word-meaning">${escapeHtml(it.meaning)}</div>` : ""}
-        <div style="display:flex; justify-content:space-between; align-items:center; gap:6px; margin-top:auto; padding-top:4px;">
-          <span style="font-size:0.75rem; font-weight:800; color:var(--ink-500);">Trong video: ×${it.videoCount}</span>
+        <div class="hsk-word-meaning hidden">${escapeHtml(detailParts)}</div>
+        <div style="display:flex; justify-content:space-between; align-items:center; gap:6px; margin-top:auto; padding-top:2px;">
+          <span style="font-size:0.75rem; font-weight:800; color:var(--ink-500);">Video: ×${it.videoCount}</span>
           <div style="display:flex; gap:5px;">
             <button class="btn btn-sm" data-hsk-speak="${escapeHtml(it.word)}" title="Nghe phát âm">
               <svg class="ico" viewBox="0 0 24 24"><polygon points="11 5 6 9 2 9 2 15 6 15 11 19 11 5"/><path d="M15.54 8.46a5 5 0 0 1 0 7.07"/></svg>
@@ -651,9 +697,18 @@ function renderVideoHskSummary() {
             <button class="btn btn-sm" data-hsk-jump="${it.firstSegIdx}">Câu #${it.firstSegIdx + 1}</button>
           </div>
         </div>
-      </div>`
-    )
+      </div>`;
+    })
     .join("");
+
+  // Click card to toggle meaning visibility
+  grid.querySelectorAll(".hsk-word-card").forEach((card) =>
+    card.addEventListener("click", (e) => {
+      if (e.target.closest("button")) return;
+      const m = card.querySelector(".hsk-word-meaning");
+      if (m) m.classList.toggle("hidden");
+    })
+  );
 
   grid.querySelectorAll("[data-hsk-speak]").forEach((b) =>
     b.addEventListener("click", () => speakChinese(b.dataset.hskSpeak))

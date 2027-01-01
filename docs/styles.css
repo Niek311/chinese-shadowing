@@ -1147,10 +1147,17 @@ svg.ico-lg {
   border: 1.5px solid var(--ink-900);
   box-shadow: var(--shadow-sm);
   border-radius: var(--radius);
-  padding: 12px 14px;
+  padding: 10px 12px;
   display: flex;
   flex-direction: column;
   gap: 6px;
+  cursor: pointer;
+  transition: 0.1s;
+}
+
+.hsk-word-card:hover {
+  border-color: var(--ink-900);
+  background: #fff9ef;
 }
 
 .hsk-word-card.is-new {
@@ -1165,7 +1172,7 @@ svg.ico-lg {
 }
 
 .hsk-word-text {
-  font-size: 1.35rem;
+  font-size: 1.3rem;
   font-weight: 900;
   line-height: 1.15;
 }
@@ -1175,6 +1182,8 @@ svg.ico-lg {
   font-weight: 600;
   color: var(--ink-700);
   line-height: 1.35;
+  padding-top: 6px;
+  border-top: 1px dashed var(--ink-300);
 }
 
 /* ==================== Modals ==================== */
