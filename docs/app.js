@@ -505,8 +505,12 @@ async function renderLibrary() {
         <div class="progress-bar-wrap">
           <div class="progress-bar-fill" style="width:${pct}%"></div>
         </div>
-        <div style="display:flex; gap:8px; margin-top:2px;">
+        <div style="display:flex; gap:6px; margin-top:2px;">
           <button class="btn btn-primary btn-sm" style="flex:1; justify-content:center;" data-open-vid="${v.id}">Bắt đầu luyện</button>
+          <button class="btn btn-sm" data-hsk-vid="${v.id}" title="Xem từ vựng HSK 3.0 của video này">
+            <svg class="ico" viewBox="0 0 24 24"><path d="M4 19.5A2.5 2.5 0 0 1 6.5 17H20"/><path d="M6.5 2H20v20H6.5A2.5 2.5 0 0 1 4 19.5v-15A2.5 2.5 0 0 1 6.5 2z"/></svg>
+            <span>Từ vựng</span>
+          </button>
           <button class="btn btn-sm" data-rename-vid="${v.id}" title="Đổi tên video">
             <svg class="ico" viewBox="0 0 24 24"><path d="M12 20h9"/><path d="M16.5 3.5a2.12 2.12 0 0 1 3 3L7 19l-4 1 1-4Z"/></svg>
           </button>
@@ -519,7 +523,10 @@ async function renderLibrary() {
     .join("");
 
   grid.querySelectorAll("[data-open-vid]").forEach((btn) =>
-    btn.addEventListener("click", () => openStudio(btn.dataset.openVid))
+    btn.addEventListener("click", () => openStudio(btn.dataset.openVid, "shadowing"))
+  );
+  grid.querySelectorAll("[data-hsk-vid]").forEach((btn) =>
+    btn.addEventListener("click", () => openStudio(btn.dataset.hskVid, "hsk"))
   );
   grid.querySelectorAll("[data-rename-vid]").forEach((btn) =>
     btn.addEventListener("click", async () => {
@@ -548,11 +555,12 @@ async function renderLibrary() {
 }
 
 /* ==================== Studio View ==================== */
-async function openStudio(videoId) {
+async function openStudio(videoId, initialMode = "shadowing") {
   const video = await StudioDB.getVideo(videoId);
   if (!video) return;
   currentVideo = video;
   activeSegIdx = 0;
+  activeMode = initialMode;
   dictErrorCount = 0;
   dictReplayCount = 0;
   $("#dict-stat-errors").textContent = "0";
@@ -572,11 +580,18 @@ async function openStudio(videoId) {
   $("#studio-workspace").classList.remove("hidden");
   $("#studio-video-title").textContent = video.title;
 
+  $$(".seg-tab").forEach((t) => t.classList.toggle("active", t.dataset.mode === activeMode));
+  const isHsk = activeMode === "hsk";
+  $("#studio-grid").classList.toggle("hidden", isHsk);
+  $("#mode-hsk").classList.toggle("hidden", !isHsk);
+  $("#mode-shadowing").classList.toggle("hidden", activeMode !== "shadowing");
+  $("#mode-dictation").classList.toggle("hidden", activeMode !== "dictation");
+
   switchView("studio");
   cachedVideoHsk = { key: null, items: [] };
   renderTranscript();
   renderDictationHistory();
-  if (activeMode === "hsk") renderVideoHskSummary();
+  if (isHsk) renderVideoHskSummary();
   selectSegment(0, false);
 }
 
