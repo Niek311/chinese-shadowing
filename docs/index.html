@@ -2,9 +2,9 @@
 <html lang="vi">
 <head>
   <meta charset="UTF-8" />
-  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
   <title>Shadowing &amp; Dictation</title>
-  <link rel="stylesheet" href="./styles.css?v=30" />
+  <link rel="stylesheet" href="./styles.css?v=31" />
   <script src="https://cdn.jsdelivr.net/npm/pinyin-pro@3.26.0/dist/index.js"></script>
 </head>
 <body>
@@ -15,7 +15,7 @@
       <span>Shadowing</span>
     </div>
 
-    <div style="display:flex; align-items:center; gap:8px; flex-wrap:wrap;">
+    <div class="topbar-actions">
       <button class="btn btn-sm" id="btn-open-sync" title="Đồng bộ quá trình học & video lên GitHub">
         <svg class="ico" viewBox="0 0 24 24"><path d="M18 10h-1.26A8 8 0 1 0 9 20h9a5 5 0 0 0 0-10z"/></svg>
         <span>Đồng bộ</span>
@@ -28,7 +28,7 @@
         <svg class="ico" viewBox="0 0 24 24"><polyline points="23 4 23 10 17 10"/><path d="M20.49 15a9 9 0 1 1-2.12-9.36L23 10"/></svg>
       </button>
       <input type="file" id="manggo-json-input" accept=".json" class="hidden" />
-      <button class="btn btn-primary" id="btn-open-upload">
+      <button class="btn btn-primary btn-sm" id="btn-open-upload">
         <svg class="ico" viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></svg>
         <span>Thêm video</span>
       </button>
