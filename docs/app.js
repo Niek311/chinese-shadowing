@@ -14,7 +14,13 @@ let videoHidden = false;
 // HSK 3.0 Video Summary state
 let hskFilterLevel = "ALL";
 let hskFilterStatus = "all"; // all | new | seen
-let cachedVideoHsk = { videoId: null, items: [] };
+let vocabDataVersion = 0;
+let cachedVideoHsk = { key: null, items: [] };
+const libraryHskCache = new Map();
+const zhSegmenter =
+  typeof Intl !== "undefined" && Intl.Segmenter
+    ? new Intl.Segmenter("zh-CN", { granularity: "word" })
+    : null;
 // Dictation state
 let dictationInputMode = "hanzi"; // hanzi | pinyin
 let dictationHintCount = 0;
@@ -100,6 +106,9 @@ function applyParsedVocabJson(rawText, persistCache = true) {
   }
   manggoVocab = vocab;
   manggoVocabLoaded = true;
+  vocabDataVersion++;
+  cachedVideoHsk = { key: null, items: [] };
+  libraryHskCache.clear();
   if (persistCache) {
     try {
       localStorage.setItem(MANGGO_LS_KEY, JSON.stringify(vocab));
@@ -119,6 +128,9 @@ async function loadStaticHsk3() {
     const resp = await fetch("./data/hsk3.json");
     if (resp.ok) {
       hsk3Map = await resp.json();
+      vocabDataVersion++;
+      cachedVideoHsk = { key: null, items: [] };
+      libraryHskCache.clear();
       if ($("#view-library").classList.contains("active")) renderLibrary();
       if (currentVideo && activeMode === "hsk") renderVideoHskSummary();
     }
@@ -201,6 +213,9 @@ async function loadManggoVocab() {
         manggoVocab = data.vocabulary;
         manggoVocabLoaded = true;
         manggoServerConnected = true;
+        vocabDataVersion++;
+        cachedVideoHsk = { key: null, items: [] };
+        libraryHskCache.clear();
         updateVocabBadge();
         if ($("#view-library").classList.contains("active")) renderLibrary();
         if (currentVideo && activeMode === "hsk") renderVideoHskSummary();
@@ -425,6 +440,10 @@ function countVideoHskStats(video) {
   if (!video || !Array.isArray(video.segments) || !Object.keys(hsk3Map).length) {
     return null;
   }
+  const cacheKey = `${video.id}:${video.segments.length}:${vocabDataVersion}`;
+  if (libraryHskCache.has(cacheKey)) {
+    return libraryHskCache.get(cacheKey);
+  }
   const unique = new Set();
   for (const seg of video.segments) {
     for (const w of tokenizeWithDict(seg.text)) {
@@ -438,7 +457,9 @@ function countVideoHskStats(video) {
       if (!manggoVocab[w]) newCount++;
     }
   }
-  return { total: unique.size, newCount };
+  const res = { total: unique.size, newCount };
+  libraryHskCache.set(cacheKey, res);
+  return res;
 }
 
 /* ==================== Library View ==================== */
@@ -549,7 +570,7 @@ async function openStudio(videoId) {
   $("#studio-video-title").textContent = video.title;
 
   switchView("studio");
-  cachedVideoHsk = { videoId: null, items: [] };
+  cachedVideoHsk = { key: null, items: [] };
   renderTranscript();
   renderDictationHistory();
   if (activeMode === "hsk") renderVideoHskSummary();
@@ -561,6 +582,10 @@ const HSK_LEVEL_ORDER = ["HSK 1", "HSK 2", "HSK 3", "HSK 4", "HSK 5", "HSK 6", "
 
 function computeVideoHskSummary() {
   if (!currentVideo || !currentVideo.segments.length) return [];
+  const cacheKey = `${currentVideo.id}:${currentVideo.segments.length}:${vocabDataVersion}`;
+  if (cachedVideoHsk.key === cacheKey) {
+    return cachedVideoHsk.items;
+  }
   const map = new Map();
 
   currentVideo.segments.forEach((seg, segIdx) => {
@@ -596,7 +621,7 @@ function computeVideoHskSummary() {
     if (la !== lb) return la - lb;
     return b.videoCount - a.videoCount;
   });
-  cachedVideoHsk = { videoId: currentVideo.id, items };
+  cachedVideoHsk = { key: cacheKey, items };
   return items;
 }
 
@@ -1071,9 +1096,8 @@ function lcsMatch(refArr, userArr) {
 }
 
 function segmentChineseWords(text) {
-  if (typeof Intl !== "undefined" && Intl.Segmenter) {
-    const segm = new Intl.Segmenter("zh-CN", { granularity: "word" });
-    return Array.from(segm.segment(text))
+  if (zhSegmenter) {
+    return Array.from(zhSegmenter.segment(text))
       .map((s) => Array.from(s.segment).filter((c) => /[\u4e00-\u9fff]/.test(c)).join(""))
       .filter(Boolean);
   }
