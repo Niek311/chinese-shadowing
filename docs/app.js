@@ -16,6 +16,9 @@ let hskFilterLevel = "ALL";
 let hskFilterStatus = "all"; // all | new | seen
 let vocabDataVersion = 0;
 let cachedVideoHsk = { key: null, items: [] };
+let hskFilteredCache = [];
+let hskRenderedCount = 0;
+const HSK_PAGE_SIZE = 100;
 const libraryHskCache = new Map();
 const zhSegmenter =
   typeof Intl !== "undefined" && Intl.Segmenter
@@ -625,6 +628,61 @@ function computeVideoHskSummary() {
   return items;
 }
 
+function buildHskCardHtml(it) {
+  const detailParts = [
+    it.han_viet ? `[${it.han_viet.toUpperCase()}]` : "",
+    it.meaning || "Chưa có nghĩa trong file từ vựng",
+  ]
+    .filter(Boolean)
+    .join(" · ");
+  const statusHtml = manggoVocabLoaded
+    ? it.seen
+      ? `<span class="vchip-tag" style="color:var(--olive);">Đã gặp ×${it.vocabCount}</span>`
+      : `<span class="vchip-tag" style="color:var(--terracotta);">Từ mới</span>`
+    : "";
+  return `<div class="hsk-word-card ${!it.seen && manggoVocabLoaded ? "is-new" : ""}" title="Bấm vào thẻ để xem/ẩn nghĩa">
+    <div class="hsk-word-top">
+      <div>
+        <div class="hsk-word-text">${escapeHtml(it.word)}</div>
+        <div style="font-size:0.82rem; font-weight:700; color:var(--ink-500);">${escapeHtml(it.pinyin)}</div>
+      </div>
+      <div style="display:flex; flex-direction:column; gap:4px; align-items:flex-end;">
+        <span class="tag-badge">${escapeHtml(it.hsk)}</span>
+        ${statusHtml}
+      </div>
+    </div>
+    <div class="hsk-word-meaning hidden">${escapeHtml(detailParts)}</div>
+    <div style="display:flex; justify-content:space-between; align-items:center; gap:6px; margin-top:auto; padding-top:2px;">
+      <span style="font-size:0.75rem; font-weight:800; color:var(--ink-500);">Video: ×${it.videoCount}</span>
+      <div style="display:flex; gap:5px;">
+        <button class="btn btn-sm" data-hsk-speak="${escapeHtml(it.word)}" title="Nghe phát âm">Đọc</button>
+        <button class="btn btn-sm" data-hsk-jump="${it.firstSegIdx}">Câu #${it.firstSegIdx + 1}</button>
+      </div>
+    </div>
+  </div>`;
+}
+
+function appendNextHskPage() {
+  const grid = $("#hsk-vocab-grid");
+  const nextSlice = hskFilteredCache.slice(hskRenderedCount, hskRenderedCount + HSK_PAGE_SIZE);
+  if (!nextSlice.length) return;
+  const oldMore = grid.querySelector(".hsk-more-wrap");
+  if (oldMore) oldMore.remove();
+
+  grid.insertAdjacentHTML("beforeend", nextSlice.map(buildHskCardHtml).join(""));
+  hskRenderedCount += nextSlice.length;
+
+  const remaining = hskFilteredCache.length - hskRenderedCount;
+  if (remaining > 0) {
+    grid.insertAdjacentHTML(
+      "beforeend",
+      `<div class="hsk-more-wrap" style="grid-column:1/-1; text-align:center; padding:8px 0;">
+        <button class="btn" data-hsk-load-more="1">Hiện thêm ${Math.min(HSK_PAGE_SIZE, remaining)} từ (còn ${remaining} từ)</button>
+      </div>`
+    );
+  }
+}
+
 function renderVideoHskSummary() {
   if (!currentVideo) return;
   const allItems = computeVideoHskSummary();
@@ -655,16 +713,9 @@ function renderVideoHskSummary() {
     ),
   ].join("");
 
-  filtersEl.querySelectorAll("[data-hsk-lvl]").forEach((btn) =>
-    btn.addEventListener("click", () => {
-      hskFilterLevel = btn.dataset.hskLvl;
-      renderVideoHskSummary();
-    })
-  );
-
   // Filter by selected level & search query
   const q = ($("#hsk-search").value || "").trim().toLowerCase();
-  const filtered = statusItems.filter((it) => {
+  hskFilteredCache = statusItems.filter((it) => {
     if (hskFilterLevel !== "ALL" && it.hsk !== hskFilterLevel) return false;
     if (
       q &&
@@ -679,79 +730,15 @@ function renderVideoHskSummary() {
 
   const grid = $("#hsk-vocab-grid");
   const empty = $("#hsk-vocab-empty");
-  if (!filtered.length) {
-    grid.innerHTML = "";
+  grid.innerHTML = "";
+  hskRenderedCount = 0;
+
+  if (!hskFilteredCache.length) {
     empty.classList.remove("hidden");
     return;
   }
   empty.classList.add("hidden");
-
-  grid.innerHTML = filtered
-    .map((it) => {
-      const detailParts = [
-        it.han_viet ? `[${it.han_viet.toUpperCase()}]` : "",
-        it.meaning || "Chưa có nghĩa trong file từ vựng",
-      ]
-        .filter(Boolean)
-        .join(" · ");
-      return `
-      <div class="hsk-word-card ${!it.seen && manggoVocabLoaded ? "is-new" : ""}" title="Bấm vào thẻ để xem/ẩn nghĩa">
-        <div class="hsk-word-top">
-          <div>
-            <div class="hsk-word-text">${escapeHtml(it.word)}</div>
-            <div style="font-size:0.82rem; font-weight:700; color:var(--ink-500);">${escapeHtml(it.pinyin)}</div>
-          </div>
-          <div style="display:flex; flex-direction:column; gap:4px; align-items:flex-end;">
-            <span class="tag-badge">${escapeHtml(it.hsk)}</span>
-            ${
-              manggoVocabLoaded
-                ? it.seen
-                  ? `<span class="vchip-tag" style="color:var(--olive);">Đã gặp ×${it.vocabCount}</span>`
-                  : `<span class="vchip-tag" style="color:var(--terracotta);">Từ mới</span>`
-                : ""
-            }
-          </div>
-        </div>
-        <div class="hsk-word-meaning hidden">${escapeHtml(detailParts)}</div>
-        <div style="display:flex; justify-content:space-between; align-items:center; gap:6px; margin-top:auto; padding-top:2px;">
-          <span style="font-size:0.75rem; font-weight:800; color:var(--ink-500);">Video: ×${it.videoCount}</span>
-          <div style="display:flex; gap:5px;">
-            <button class="btn btn-sm" data-hsk-speak="${escapeHtml(it.word)}" title="Nghe phát âm">
-              <svg class="ico" viewBox="0 0 24 24"><polygon points="11 5 6 9 2 9 2 15 6 15 11 19 11 5"/><path d="M15.54 8.46a5 5 0 0 1 0 7.07"/></svg>
-            </button>
-            <button class="btn btn-sm" data-hsk-jump="${it.firstSegIdx}">Câu #${it.firstSegIdx + 1}</button>
-          </div>
-        </div>
-      </div>`;
-    })
-    .join("");
-
-  // Click card to toggle meaning visibility
-  grid.querySelectorAll(".hsk-word-card").forEach((card) =>
-    card.addEventListener("click", (e) => {
-      if (e.target.closest("button")) return;
-      const m = card.querySelector(".hsk-word-meaning");
-      if (m) m.classList.toggle("hidden");
-    })
-  );
-
-  grid.querySelectorAll("[data-hsk-speak]").forEach((b) =>
-    b.addEventListener("click", () => speakChinese(b.dataset.hskSpeak))
-  );
-  grid.querySelectorAll("[data-hsk-jump]").forEach((b) =>
-    b.addEventListener("click", () => {
-      const idx = Number(b.dataset.hskJump || 0);
-      // Switch back to Shadowing view and jump straight to that sentence!
-      activeMode = "shadowing";
-      $$(".seg-tab").forEach((t) => t.classList.toggle("active", t.dataset.mode === "shadowing"));
-      $("#studio-grid").classList.remove("hidden");
-      $("#mode-hsk").classList.add("hidden");
-      $("#mode-shadowing").classList.remove("hidden");
-      $("#mode-dictation").classList.add("hidden");
-      renderDictationHistory();
-      selectSegment(idx, true);
-    })
-  );
+  appendNextHskPage();
 }
 
 /* ==================== Dictation History Panel (Under Left Player) ==================== */
@@ -1674,8 +1661,48 @@ function bindEvents() {
     })
   );
 
-  // HSK 3.0 Summary controls
-  $("#hsk-search").addEventListener("input", renderVideoHskSummary);
+  // HSK 3.0 Summary controls (single delegated listeners for instant performance)
+  let hskSearchTimer = null;
+  $("#hsk-search").addEventListener("input", () => {
+    clearTimeout(hskSearchTimer);
+    hskSearchTimer = setTimeout(renderVideoHskSummary, 120);
+  });
+  $("#hsk-level-filters").addEventListener("click", (e) => {
+    const btn = e.target.closest("[data-hsk-lvl]");
+    if (!btn) return;
+    hskFilterLevel = btn.dataset.hskLvl;
+    renderVideoHskSummary();
+  });
+  $("#hsk-vocab-grid").addEventListener("click", (e) => {
+    const moreBtn = e.target.closest("[data-hsk-load-more]");
+    if (moreBtn) {
+      appendNextHskPage();
+      return;
+    }
+    const speakBtn = e.target.closest("[data-hsk-speak]");
+    if (speakBtn) {
+      speakChinese(speakBtn.dataset.hskSpeak);
+      return;
+    }
+    const jumpBtn = e.target.closest("[data-hsk-jump]");
+    if (jumpBtn) {
+      const idx = Number(jumpBtn.dataset.hskJump || 0);
+      activeMode = "shadowing";
+      $$(".seg-tab").forEach((t) => t.classList.toggle("active", t.dataset.mode === "shadowing"));
+      $("#studio-grid").classList.remove("hidden");
+      $("#mode-hsk").classList.add("hidden");
+      $("#mode-shadowing").classList.remove("hidden");
+      $("#mode-dictation").classList.add("hidden");
+      renderDictationHistory();
+      selectSegment(idx, true);
+      return;
+    }
+    const card = e.target.closest(".hsk-word-card");
+    if (card) {
+      const m = card.querySelector(".hsk-word-meaning");
+      if (m) m.classList.toggle("hidden");
+    }
+  });
   $$("[data-hsk-status]").forEach((btn) =>
     btn.addEventListener("click", () => {
       hskFilterStatus = btn.dataset.hskStatus;
