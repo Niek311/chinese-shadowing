@@ -1118,6 +1118,65 @@ svg.ico-lg {
   cursor: pointer;
 }
 
+/* ==================== HSK 3.0 Video Summary Tab ==================== */
+.hsk-toolbar {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+
+.hsk-level-filters {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-top: 12px;
+  padding-top: 10px;
+  border-top: 1px dashed var(--ink-300);
+}
+
+.hsk-vocab-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(240px, 1fr));
+  gap: 12px;
+}
+
+.hsk-word-card {
+  background: var(--paper-0);
+  border: 1.5px solid var(--ink-900);
+  box-shadow: var(--shadow-sm);
+  border-radius: var(--radius);
+  padding: 12px 14px;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.hsk-word-card.is-new {
+  background: #fffaf0;
+}
+
+.hsk-word-top {
+  display: flex;
+  justify-content: space-between;
+  align-items: flex-start;
+  gap: 8px;
+}
+
+.hsk-word-text {
+  font-size: 1.35rem;
+  font-weight: 900;
+  line-height: 1.15;
+}
+
+.hsk-word-meaning {
+  font-size: 0.82rem;
+  font-weight: 600;
+  color: var(--ink-700);
+  line-height: 1.35;
+}
+
 /* ==================== Modals ==================== */
 .modal-backdrop {
   position: fixed;

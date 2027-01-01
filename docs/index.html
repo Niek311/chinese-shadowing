@@ -4,7 +4,7 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>Shadowing &amp; Dictation</title>
-  <link rel="stylesheet" href="./styles.css?v=22" />
+  <link rel="stylesheet" href="./styles.css?v=25" />
   <script src="https://cdn.jsdelivr.net/npm/pinyin-pro@3.26.0/dist/index.js"></script>
 </head>
 <body>
@@ -83,6 +83,7 @@
             <div class="segmented-bar">
               <button class="seg-tab active" data-mode="shadowing">Bắt chước phát âm</button>
               <button class="seg-tab" data-mode="dictation">Nghe - Viết chính tả</button>
+              <button class="seg-tab" data-mode="hsk">Từ vựng HSK 3.0</button>
             </div>
             <div style="display:flex; gap:8px; flex-wrap:wrap;">
               <button class="btn btn-sm" id="btn-toggle-video">
@@ -114,7 +115,7 @@
           </div>
 
           <!-- 2-Column Workspace -->
-          <div class="studio-grid">
+          <div class="studio-grid" id="studio-grid">
             <!-- Left: Media Player + Dictation History -->
             <div class="left-col">
               <div class="player-card">
@@ -303,6 +304,36 @@
               </div>
             </div>
           </div>
+          <!-- MODE 3: HSK 3.0 VOCABULARY SUMMARY FOR THIS VIDEO -->
+          <div id="mode-hsk" class="hidden">
+            <div class="sketch-card" style="margin-bottom:16px;">
+              <div class="hsk-toolbar">
+                <div style="display:flex; align-items:center; gap:8px; flex-wrap:wrap;">
+                  <strong style="font-size:0.95rem;">Tổng hợp từ vựng HSK 3.0 trong video</strong>
+                  <span id="hsk-total-badge" class="tag-badge">0 từ</span>
+                </div>
+                <div style="display:flex; gap:8px; flex-wrap:wrap; align-items:center;">
+                  <input type="text" id="hsk-search" class="form-control" placeholder="Tìm chữ, pinyin..." style="width:180px; padding:5px 10px; font-size:0.84rem;" />
+                  <div style="display:flex; gap:4px;">
+                    <button class="toggle-chip active" data-hsk-status="all">Tất cả</button>
+                    <button class="toggle-chip" data-hsk-status="new">Chỉ từ mới</button>
+                    <button class="toggle-chip" data-hsk-status="seen">Đã gặp</button>
+                  </div>
+                  <button class="btn btn-sm" id="btn-export-hsk">
+                    <svg class="ico" viewBox="0 0 24 24"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></svg>
+                    <span>Xuất CSV</span>
+                  </button>
+                </div>
+              </div>
+              <div id="hsk-level-filters" class="hsk-level-filters"></div>
+            </div>
+
+            <div id="hsk-vocab-grid" class="hsk-vocab-grid"></div>
+            <div id="hsk-vocab-empty" class="empty-state hidden">
+              <h3>Không có từ HSK 3.0 nào phù hợp bộ lọc</h3>
+              <p>Thử đổi cấp độ HSK hoặc bỏ lọc từ khóa tìm kiếm.</p>
+            </div>
+          </div>
         </div>
       </section>
 
@@ -436,6 +467,6 @@
     </div>
   </div>
 
-  <script type="module" src="./app.js?v=24"></script>
+  <script type="module" src="./app.js?v=25"></script>
 </body>
 </html>

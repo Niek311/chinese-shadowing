@@ -11,6 +11,10 @@ let loopSegment = false;
 let autoPause = false;
 let videoHidden = false;
 
+// HSK 3.0 Video Summary state
+let hskFilterLevel = "ALL";
+let hskFilterStatus = "all"; // all | new | seen
+let cachedVideoHsk = { videoId: null, items: [] };
 // Dictation state
 let dictationInputMode = "hanzi"; // hanzi | pinyin
 let dictationHintCount = 0;
@@ -514,9 +518,160 @@ async function openStudio(videoId) {
   $("#studio-video-title").textContent = video.title;
 
   switchView("studio");
+  cachedVideoHsk = { videoId: null, items: [] };
   renderTranscript();
   renderDictationHistory();
+  if (activeMode === "hsk") renderVideoHskSummary();
   selectSegment(0, false);
+}
+
+/* ==================== Per-Video HSK 3.0 Vocabulary Summary ==================== */
+const HSK_LEVEL_ORDER = ["HSK 1", "HSK 2", "HSK 3", "HSK 4", "HSK 5", "HSK 6", "HSK 7-9"];
+
+function computeVideoHskSummary() {
+  if (!currentVideo || !currentVideo.segments.length) return [];
+  const map = new Map();
+
+  currentVideo.segments.forEach((seg, segIdx) => {
+    const tokens = tokenizeWithDict(seg.text);
+    for (const w of tokens) {
+      const lvl = hsk3Map[w];
+      if (!lvl || lvl === "Non-HSK") continue;
+      const existing = map.get(w);
+      if (existing) {
+        existing.videoCount += 1;
+      } else {
+        const entry = manggoVocab[w] || null;
+        map.set(w, {
+          word: w,
+          hsk: lvl,
+          pinyin: entry?.pinyin || getPinyin(w, true),
+          han_viet: entry?.han_viet || "",
+          meaning: entry?.meaning || "",
+          seen: !!entry,
+          vocabCount: entry?.count || 0,
+          videoCount: 1,
+          firstSegIdx: segIdx,
+          example: seg.text,
+        });
+      }
+    }
+  });
+
+  const items = Array.from(map.values());
+  items.sort((a, b) => {
+    const la = HSK_LEVEL_ORDER.indexOf(a.hsk);
+    const lb = HSK_LEVEL_ORDER.indexOf(b.hsk);
+    if (la !== lb) return la - lb;
+    return b.videoCount - a.videoCount;
+  });
+  cachedVideoHsk = { videoId: currentVideo.id, items };
+  return items;
+}
+
+function renderVideoHskSummary() {
+  if (!currentVideo) return;
+  const allItems = computeVideoHskSummary();
+  $("#hsk-total-badge").textContent = `${allItems.length} từ`;
+
+  // Level filter pills
+  const levelCounts = {};
+  for (const it of allItems) {
+    levelCounts[it.hsk] = (levelCounts[it.hsk] || 0) + 1;
+  }
+  const filtersEl = $("#hsk-level-filters");
+  filtersEl.innerHTML = [
+    `<button class="toggle-chip ${hskFilterLevel === "ALL" ? "active" : ""}" data-hsk-lvl="ALL">Tất cả (${allItems.length})</button>`,
+    ...HSK_LEVEL_ORDER.filter((lvl) => levelCounts[lvl] > 0).map(
+      (lvl) =>
+        `<button class="toggle-chip ${hskFilterLevel === lvl ? "active" : ""}" data-hsk-lvl="${lvl}">${lvl} (${levelCounts[lvl]})</button>`
+    ),
+  ].join("");
+
+  filtersEl.querySelectorAll("[data-hsk-lvl]").forEach((btn) =>
+    btn.addEventListener("click", () => {
+      hskFilterLevel = btn.dataset.hskLvl;
+      renderVideoHskSummary();
+    })
+  );
+
+  // Filter items
+  const q = ($("#hsk-search").value || "").trim().toLowerCase();
+  const filtered = allItems.filter((it) => {
+    if (hskFilterLevel !== "ALL" && it.hsk !== hskFilterLevel) return false;
+    if (hskFilterStatus === "new" && it.seen) return false;
+    if (hskFilterStatus === "seen" && !it.seen) return false;
+    if (
+      q &&
+      !it.word.includes(q) &&
+      !(it.pinyin || "").toLowerCase().includes(q) &&
+      !(it.meaning || "").toLowerCase().includes(q)
+    ) {
+      return false;
+    }
+    return true;
+  });
+
+  const grid = $("#hsk-vocab-grid");
+  const empty = $("#hsk-vocab-empty");
+  if (!filtered.length) {
+    grid.innerHTML = "";
+    empty.classList.remove("hidden");
+    return;
+  }
+  empty.classList.add("hidden");
+
+  grid.innerHTML = filtered
+    .map(
+      (it) => `
+      <div class="hsk-word-card ${!it.seen && manggoVocabLoaded ? "is-new" : ""}">
+        <div class="hsk-word-top">
+          <div>
+            <div class="hsk-word-text">${escapeHtml(it.word)}</div>
+            <div style="font-size:0.82rem; font-weight:700; color:var(--ink-500);">${escapeHtml(it.pinyin)}</div>
+          </div>
+          <div style="display:flex; flex-direction:column; gap:4px; align-items:flex-end;">
+            <span class="tag-badge">${escapeHtml(it.hsk)}</span>
+            ${
+              manggoVocabLoaded
+                ? it.seen
+                  ? `<span class="vchip-tag" style="color:var(--olive);">Đã gặp ×${it.vocabCount}</span>`
+                  : `<span class="vchip-tag" style="color:var(--terracotta);">Từ mới</span>`
+                : ""
+            }
+          </div>
+        </div>
+        ${it.meaning ? `<div class="hsk-word-meaning">${escapeHtml(it.meaning)}</div>` : ""}
+        <div style="display:flex; justify-content:space-between; align-items:center; gap:6px; margin-top:auto; padding-top:4px;">
+          <span style="font-size:0.75rem; font-weight:800; color:var(--ink-500);">Trong video: ×${it.videoCount}</span>
+          <div style="display:flex; gap:5px;">
+            <button class="btn btn-sm" data-hsk-speak="${escapeHtml(it.word)}" title="Nghe phát âm">
+              <svg class="ico" viewBox="0 0 24 24"><polygon points="11 5 6 9 2 9 2 15 6 15 11 19 11 5"/><path d="M15.54 8.46a5 5 0 0 1 0 7.07"/></svg>
+            </button>
+            <button class="btn btn-sm" data-hsk-jump="${it.firstSegIdx}">Câu #${it.firstSegIdx + 1}</button>
+          </div>
+        </div>
+      </div>`
+    )
+    .join("");
+
+  grid.querySelectorAll("[data-hsk-speak]").forEach((b) =>
+    b.addEventListener("click", () => speakChinese(b.dataset.hskSpeak))
+  );
+  grid.querySelectorAll("[data-hsk-jump]").forEach((b) =>
+    b.addEventListener("click", () => {
+      const idx = Number(b.dataset.hskJump || 0);
+      // Switch back to Shadowing view and jump straight to that sentence!
+      activeMode = "shadowing";
+      $$(".seg-tab").forEach((t) => t.classList.toggle("active", t.dataset.mode === "shadowing"));
+      $("#studio-grid").classList.remove("hidden");
+      $("#mode-hsk").classList.add("hidden");
+      $("#mode-shadowing").classList.remove("hidden");
+      $("#mode-dictation").classList.add("hidden");
+      renderDictationHistory();
+      selectSegment(idx, true);
+    })
+  );
 }
 
 /* ==================== Dictation History Panel (Under Left Player) ==================== */
@@ -1426,12 +1581,59 @@ function bindEvents() {
     tab.addEventListener("click", () => {
       activeMode = tab.dataset.mode;
       $$(".seg-tab").forEach((t) => t.classList.toggle("active", t === tab));
-      $("#mode-shadowing").classList.toggle("hidden", activeMode !== "shadowing");
-      $("#mode-dictation").classList.toggle("hidden", activeMode !== "dictation");
-      renderDictationHistory();
-      selectSegment(activeSegIdx, false);
+      const isHsk = activeMode === "hsk";
+      $("#studio-grid").classList.toggle("hidden", isHsk);
+      $("#mode-hsk").classList.toggle("hidden", !isHsk);
+      if (isHsk) {
+        renderVideoHskSummary();
+      } else {
+        $("#mode-shadowing").classList.toggle("hidden", activeMode !== "shadowing");
+        $("#mode-dictation").classList.toggle("hidden", activeMode !== "dictation");
+        renderDictationHistory();
+        selectSegment(activeSegIdx, false);
+      }
     })
   );
+
+  // HSK 3.0 Summary controls
+  $("#hsk-search").addEventListener("input", renderVideoHskSummary);
+  $$("[data-hsk-status]").forEach((btn) =>
+    btn.addEventListener("click", () => {
+      hskFilterStatus = btn.dataset.hskStatus;
+      $$("[data-hsk-status]").forEach((b) =>
+        b.classList.toggle("active", b.dataset.hskStatus === hskFilterStatus)
+      );
+      renderVideoHskSummary();
+    })
+  );
+  $("#btn-export-hsk").addEventListener("click", () => {
+    if (!currentVideo) return;
+    const items = computeVideoHskSummary();
+    if (!items.length) return;
+    const csv = [
+      "Word,HSK,Pinyin,VideoCount,Status,Meaning,Example",
+      ...items.map((it) =>
+        [
+          it.word,
+          it.hsk,
+          it.pinyin,
+          it.videoCount,
+          it.seen ? `Đã gặp (x${it.vocabCount})` : "Từ mới",
+          it.meaning,
+          it.example,
+        ]
+          .map((x) => `"${String(x || "").replace(/"/g, '""')}"`)
+          .join(",")
+      ),
+    ].join("\n");
+    const blob = new Blob(["\uFEFF" + csv], { type: "text/csv;charset=utf-8" });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement("a");
+    a.href = url;
+    a.download = `${currentVideo.title || "video"}-hsk3.csv`;
+    a.click();
+    URL.revokeObjectURL(url);
+  });
 
   // Toggle & Reset Dictation History panel
   $("#btn-toggle-dict-history").addEventListener("click", () => {
