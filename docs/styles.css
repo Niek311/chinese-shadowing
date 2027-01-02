@@ -611,6 +611,29 @@ svg.ico-lg {
   color: var(--paper-0);
 }
 
+.toggle-chip.marked {
+  background: var(--mustard);
+  border-color: var(--ink-900);
+  color: var(--ink-900);
+}
+
+.toggle-chip.marked svg.ico {
+  fill: var(--ink-900);
+}
+
+.bookmark-tag {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  background: var(--mustard);
+  color: var(--ink-900);
+  border: 1px solid var(--ink-900);
+  border-radius: 5px;
+  padding: 0 6px;
+  font-size: 0.7rem;
+  font-weight: 800;
+}
+
 /* ==================== Shadowing Panel ==================== */
 .stack-col {
   display: flex;

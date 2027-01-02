@@ -4,7 +4,7 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
   <title>Shadowing &amp; Dictation</title>
-  <link rel="stylesheet" href="./styles.css?v=31" />
+  <link rel="stylesheet" href="./styles.css?v=32" />
   <script src="https://cdn.jsdelivr.net/npm/pinyin-pro@3.26.0/dist/index.js"></script>
 </head>
 <body>
@@ -163,6 +163,10 @@
                     </select>
                   </div>
                   <div class="controls-group">
+                    <button class="toggle-chip" id="btn-bookmark-seg" title="Đánh dấu câu cần nghe lại (M / Alt+M)">
+                      <svg class="ico" style="width:14px;height:14px;" viewBox="0 0 24 24"><path d="M19 21l-7-5-7 5V5a2 2 0 0 1 2-2h10a2 2 0 0 1 2 2z"/></svg>
+                      <span>Nghe lại</span>
+                    </button>
                     <button class="toggle-chip" id="toggle-loop">Loop</button>
                     <button class="toggle-chip active" id="toggle-pinyin">Pinyin</button>
                     <button class="toggle-chip active" id="toggle-vi">Dịch Việt</button>
@@ -173,9 +177,10 @@
               <!-- Dictation History Card (under player in Dictation mode) -->
               <div id="dict-history-card" class="sketch-card hidden">
                 <div class="dict-history-head">
-                  <div style="display:flex; align-items:center; gap:8px;">
+                  <div style="display:flex; align-items:center; gap:6px; flex-wrap:wrap;">
                     <strong style="font-size:0.9rem;">Lịch sử đã chép</strong>
                     <span id="dict-history-count" class="tag-badge">0</span>
+                    <button class="toggle-chip" id="btn-filter-dh-marked" title="Chỉ hiện các câu đã đánh dấu cần nghe lại">Cần nghe lại (0)</button>
                   </div>
                   <div style="display:flex; gap:6px;">
                     <button class="btn btn-sm" id="btn-reset-dict-history" title="Xóa lịch sử chép chính tả của bài này để làm lại từ đầu">Làm lại</button>
@@ -205,8 +210,11 @@
                 </div>
 
                 <div class="sketch-card">
-                  <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:10px;">
-                    <strong style="font-size:0.9rem; letter-spacing:0.04em;">BẢN CHÉP</strong>
+                  <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:10px; gap:8px; flex-wrap:wrap;">
+                    <div style="display:flex; align-items:center; gap:8px;">
+                      <strong style="font-size:0.9rem; letter-spacing:0.04em;">BẢN CHÉP</strong>
+                      <button class="toggle-chip" id="btn-filter-tr-marked">Cần nghe lại (0)</button>
+                    </div>
                     <span style="font-size:0.78rem; color:var(--ink-500); font-weight:700;">Bấm vào câu để nhảy tới</span>
                   </div>
                   <div id="transcript-list" class="transcript-list"></div>
@@ -217,7 +225,13 @@
               <div id="mode-dictation" class="stack-col hidden">
                 <div class="sketch-card">
                   <div style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:8px; margin-bottom:8px;">
-                    <span id="dict-seg-label" style="font-size:0.85rem; font-weight:800; color:var(--ink-500);">Câu 1</span>
+                    <div style="display:flex; align-items:center; gap:8px; flex-wrap:wrap;">
+                      <span id="dict-seg-label" style="font-size:0.85rem; font-weight:800; color:var(--ink-500);">Câu 1</span>
+                      <button class="toggle-chip" id="btn-dict-bookmark" title="Đánh dấu câu này cần nghe lại (Alt+M)">
+                        <svg class="ico" style="width:13px;height:13px;" viewBox="0 0 24 24"><path d="M19 21l-7-5-7 5V5a2 2 0 0 1 2-2h10a2 2 0 0 1 2 2z"/></svg>
+                        <span>Nghe lại</span>
+                      </button>
+                    </div>
                     <div style="display:flex; gap:6px;">
                       <button class="toggle-chip active" id="dict-mode-hanzi">Chữ Hán</button>
                       <button class="toggle-chip" id="dict-mode-pinyin">Pinyin</button>
@@ -384,6 +398,7 @@
         <div style="display:flex; justify-content:space-between;"><span>Nghe lại câu hiện tại</span><span><kbd>R</kbd> / <kbd>Alt+R</kbd></span></div>
         <div style="display:flex; justify-content:space-between;"><span>Câu trước / Câu sau</span><span><kbd>←</kbd> <kbd>→</kbd> / <kbd>Alt+←/→</kbd></span></div>
         <div style="display:flex; justify-content:space-between;"><span>Kiểm tra chính tả</span><kbd>Enter</kbd></div>
+        <div style="display:flex; justify-content:space-between;"><span>Đánh dấu câu cần nghe lại</span><span><kbd>M</kbd> / <kbd>Alt+M</kbd></span></div>
       </div>
     </div>
   </div>
@@ -548,6 +563,6 @@
     </div>
   </div>
 
-  <script type="module" src="./app.js?v=30"></script>
+  <script type="module" src="./app.js?v=32"></script>
 </body>
 </html>

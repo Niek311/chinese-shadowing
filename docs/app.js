@@ -30,6 +30,8 @@ let dictationHintCount = 0;
 let dictErrorCount = 0;
 let dictReplayCount = 0;
 let showDictHistory = true;
+let filterDictHistoryMarked = false;
+let filterTranscriptMarked = false;
 let dictCtxBefore = 0; // 0..2 sentences before current
 let dictCtxAfter = 0;  // 0..2 sentences after current
 
@@ -923,7 +925,11 @@ function renderDictationHistory() {
 
   const checkedSegs = currentVideo.segments
     .map((seg, idx) => ({ seg, idx }))
-    .filter(({ seg }) => seg.dictation_log || seg.dictation_done);
+    .filter(({ seg }) =>
+      filterDictHistoryMarked
+        ? !!seg.bookmarked
+        : Boolean(seg.dictation_log || seg.dictation_done)
+    );
 
   $("#dict-history-count").textContent = String(checkedSegs.length);
   const listEl = $("#dict-history-list");
@@ -936,7 +942,11 @@ function renderDictationHistory() {
   listEl.classList.remove("hidden");
 
   if (!checkedSegs.length) {
-    listEl.innerHTML = `<div style="font-size:0.84rem; color:var(--ink-500); font-weight:700; text-align:center; padding:14px 6px;">Chưa có câu nào được kiểm tra chính tả.</div>`;
+    listEl.innerHTML = `<div style="font-size:0.84rem; color:var(--ink-500); font-weight:700; text-align:center; padding:14px 6px;">${
+      filterDictHistoryMarked
+        ? "Chưa có câu nào được đánh dấu cần nghe lại."
+        : "Chưa có câu nào được kiểm tra chính tả."
+    }</div>`;
     return;
   }
 
@@ -953,15 +963,21 @@ function renderDictationHistory() {
           : seg.dictation_done
           ? `<span style="color:var(--olive);">Đã sửa đúng</span>`
           : `<span style="color:var(--terracotta);">Có lỗi</span>`;
-      } else {
+      } else if (seg.dictation_done) {
         lineHtml = `<span class="dh-ok">${escapeHtml(seg.text)}</span>`;
         statusLabel = `<span style="color:var(--olive);">100%</span>`;
+      } else {
+        lineHtml = `<span style="color:var(--ink-700);">${escapeHtml(seg.text)}</span>`;
+        statusLabel = `<span style="color:var(--ink-500);">Chưa chép</span>`;
       }
 
       return `
       <div class="dh-item ${idx === activeSegIdx ? "active" : ""}" data-dh-idx="${idx}">
         <div class="dh-meta">
-          <span>Câu #${idx + 1}</span>
+          <div style="display:flex; align-items:center; gap:6px;">
+            <span>Câu #${idx + 1}</span>
+            ${seg.bookmarked ? `<span class="bookmark-tag">Nghe lại</span>` : ""}
+          </div>
           ${statusLabel}
         </div>
         <div class="dh-sentence">${lineHtml}</div>
@@ -978,16 +994,64 @@ function renderDictationHistory() {
   }
 }
 
+function updateBookmarkUI() {
+  if (!currentVideo || !currentVideo.segments.length) return;
+  const seg = currentVideo.segments[activeSegIdx];
+  const isMarked = !!seg?.bookmarked;
+  const markedCount = currentVideo.segments.filter((s) => s.bookmarked).length;
+
+  for (const id of ["#btn-bookmark-seg", "#btn-dict-bookmark"]) {
+    const btn = $(id);
+    if (!btn) continue;
+    btn.classList.toggle("marked", isMarked);
+    const span = btn.querySelector("span");
+    if (span) span.textContent = isMarked ? "Đã đánh dấu" : "Nghe lại";
+  }
+
+  const dhBtn = $("#btn-filter-dh-marked");
+  if (dhBtn) {
+    dhBtn.textContent = `Cần nghe lại (${markedCount})`;
+    dhBtn.classList.toggle("marked", filterDictHistoryMarked);
+  }
+  const trBtn = $("#btn-filter-tr-marked");
+  if (trBtn) {
+    trBtn.textContent = `Cần nghe lại (${markedCount})`;
+    trBtn.classList.toggle("marked", filterTranscriptMarked);
+  }
+}
+
+async function toggleBookmarkCurrentSeg() {
+  if (!currentVideo || !currentVideo.segments.length) return;
+  const seg = currentVideo.segments[activeSegIdx];
+  seg.bookmarked = !seg.bookmarked;
+  await StudioDB.updateVideo(currentVideo);
+  updateBookmarkUI();
+  renderTranscript();
+  renderDictationHistory();
+}
+
 function renderTranscript() {
   if (!currentVideo) return;
   const list = $("#transcript-list");
-  list.innerHTML = currentVideo.segments
+  const rows = currentVideo.segments
+    .map((seg, idx) => ({ seg, idx }))
+    .filter(({ seg }) => !filterTranscriptMarked || seg.bookmarked);
+
+  if (!rows.length) {
+    list.innerHTML = `<div style="font-size:0.84rem; color:var(--ink-500); font-weight:700; text-align:center; padding:18px 8px;">Chưa có câu nào được đánh dấu cần nghe lại.</div>`;
+    return;
+  }
+
+  list.innerHTML = rows
     .map(
-      (seg, idx) => `
+      ({ seg, idx }) => `
       <div class="seg-item ${idx === activeSegIdx ? "active" : ""}" data-seg-idx="${idx}">
         <div class="seg-header">
           <span>#${idx + 1} · ${formatTime(seg.start_time)} – ${formatTime(seg.end_time)}</span>
-          ${seg.dictation_done ? `<span class="badge-done">Đã chép</span>` : ""}
+          <div style="display:flex; gap:6px; align-items:center;">
+            ${seg.bookmarked ? `<span class="bookmark-tag">Nghe lại</span>` : ""}
+            ${seg.dictation_done ? `<span class="badge-done">Đã chép</span>` : ""}
+          </div>
         </div>
         <div class="seg-hanzi">${escapeHtml(seg.text)}</div>
         ${showPinyin && seg.pinyin ? `<div class="seg-py">${escapeHtml(seg.pinyin)}</div>` : ""}
@@ -1074,6 +1138,7 @@ function selectSegment(idx, autoPlay = true) {
   $("#dict-progress-text").textContent = `${doneCount} / ${currentVideo.segments.length} câu đã hoàn thành`;
 
   // Highlight active item in Dictation History
+  updateBookmarkUI();
   if (activeMode === "dictation") {
     renderDictationHistory();
     updateCtxRangeLabel();
@@ -2250,6 +2315,20 @@ function bindEvents() {
     URL.revokeObjectURL(url);
   });
 
+  // Bookmark sentence (need to re-listen) & filters
+  $("#btn-bookmark-seg").addEventListener("click", toggleBookmarkCurrentSeg);
+  $("#btn-dict-bookmark").addEventListener("click", toggleBookmarkCurrentSeg);
+  $("#btn-filter-dh-marked").addEventListener("click", () => {
+    filterDictHistoryMarked = !filterDictHistoryMarked;
+    updateBookmarkUI();
+    renderDictationHistory();
+  });
+  $("#btn-filter-tr-marked").addEventListener("click", () => {
+    filterTranscriptMarked = !filterTranscriptMarked;
+    updateBookmarkUI();
+    renderTranscript();
+  });
+
   // Toggle & Reset Dictation History panel
   $("#btn-toggle-dict-history").addEventListener("click", () => {
     showDictHistory = !showDictHistory;
@@ -2432,6 +2511,9 @@ function bindEvents() {
       if (e.altKey && e.key.toLowerCase() === "r") {
         e.preventDefault();
         playCurrentSegment(null, true);
+      } else if (e.altKey && e.key.toLowerCase() === "m") {
+        e.preventDefault();
+        toggleBookmarkCurrentSeg();
       } else if (e.altKey && e.key === "ArrowLeft") {
         e.preventDefault();
         selectSegment(activeSegIdx - 1, true);
@@ -2444,6 +2526,9 @@ function bindEvents() {
     if (e.key.toLowerCase() === "r") {
       e.preventDefault();
       playCurrentSegment(null, true);
+    } else if (e.key.toLowerCase() === "m") {
+      e.preventDefault();
+      toggleBookmarkCurrentSeg();
     } else if (e.key === "ArrowLeft") {
       e.preventDefault();
       selectSegment(activeSegIdx - 1, true);
