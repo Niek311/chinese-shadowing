@@ -1571,6 +1571,8 @@ async function checkDictation() {
   seg.dictation_done = allCorrect;
   if (!allCorrect) {
     seg.bookmarked = true;
+  } else if (seg.bookmarked) {
+    seg.bookmarked = false;
   }
   await StudioDB.updateVideo(currentVideo);
   updateBookmarkUI();
