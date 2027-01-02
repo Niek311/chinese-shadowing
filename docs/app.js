@@ -44,6 +44,7 @@ let isRecording = false;
 // Connected Manggo vocabulary-counter.json + HSK 3.0
 let manggoVocab = {};
 let hsk3Map = {};
+let hsk3SimpMap = {};
 let manggoVocabLoaded = false;
 let manggoServerConnected = false;
 const MANGGO_LS_KEY = "manggo_vocab_cache_v1";
@@ -54,6 +55,13 @@ let libHskLevel = "ALL";
 let libHskStatus = "all";
 let libHskFiltered = [];
 let libHskRendered = 0;
+
+// Global HSK 3.0 Tracker state
+let trackerStatus = "practiced"; // practiced | unpracticed | all
+let trackerLevel = "ALL";
+let trackerItemsCache = null;
+let trackerFiltered = [];
+let trackerRendered = 0;
 
 // GitHub Sync settings
 const SYNC_LS_KEY = "github_sync_cfg_v1";
@@ -168,16 +176,25 @@ function applyParsedVocabJson(rawText, persistCache = true) {
 }
 
 async function loadStaticHsk3() {
-  if (Object.keys(hsk3Map).length > 0) return;
   try {
-    const resp = await fetch("./data/hsk3.json");
-    if (resp.ok) {
-      hsk3Map = await resp.json();
-      vocabDataVersion++;
-      cachedVideoHsk = { key: null, items: [] };
-      libraryHskCache.clear();
-      if ($("#view-library").classList.contains("active")) renderLibrary();
-      if (currentVideo && activeMode === "hsk") renderVideoHskSummary();
+    if (Object.keys(hsk3Map).length === 0) {
+      const resp = await fetch("./data/hsk3.json");
+      if (resp.ok) {
+        hsk3Map = await resp.json();
+        vocabDataVersion++;
+        cachedVideoHsk = { key: null, items: [] };
+        libraryHskCache.clear();
+        if ($("#view-library").classList.contains("active")) renderLibrary();
+        if (currentVideo && activeMode === "hsk") renderVideoHskSummary();
+      }
+    }
+    if (Object.keys(hsk3SimpMap).length === 0) {
+      const r2 = await fetch("./data/hsk3-simp.json");
+      if (r2.ok) {
+        hsk3SimpMap = await r2.json();
+        trackerItemsCache = null;
+        if ($("#view-hsk-tracker").classList.contains("active")) renderHskTracker();
+      }
     }
   } catch {}
 }
@@ -479,6 +496,7 @@ function switchView(viewName) {
   );
   if (viewName === "library") renderLibrary();
   if (viewName === "mistakes") renderMistakes();
+  if (viewName === "hsk-tracker") renderHskTracker(true);
 }
 
 function countVideoHskStats(video) {
@@ -1761,6 +1779,217 @@ async function handleCreateLesson() {
   }
 }
 
+/* ==================== Global HSK 3.0 Listening Progress Tracker ==================== */
+async function buildGlobalHskTrackerData(forceRefresh = false) {
+  if (trackerItemsCache && !forceRefresh) return trackerItemsCache;
+  if (!Object.keys(hsk3SimpMap).length) {
+    await loadStaticHsk3();
+  }
+  const sourceMap = Object.keys(hsk3SimpMap).length ? hsk3SimpMap : hsk3Map;
+  const videos = await StudioDB.listVideos();
+
+  // Map word -> { practicedIn: [{videoId, title, segIdx, count}], availableIn: [{videoId, title, segIdx}] }
+  const practicedMap = new Map();
+  const availableMap = new Map();
+
+  for (const v of videos) {
+    const segs = Array.isArray(v.segments) ? v.segments : [];
+    const seenPracticedInVid = new Map();
+    const seenAvailInVid = new Map();
+
+    for (let idx = 0; idx < segs.length; idx++) {
+      const seg = segs[idx];
+      const isPracticed = Boolean(seg.dictation_done || seg.dictation_log);
+      const tokens = tokenizeWithDict(seg.text);
+      for (const w of tokens) {
+        if (!sourceMap[w]) continue;
+        if (isPracticed) {
+          if (!seenPracticedInVid.has(w)) {
+            seenPracticedInVid.set(w, { videoId: v.id, title: v.title, segIdx: idx, count: 1 });
+          } else {
+            seenPracticedInVid.get(w).count += 1;
+          }
+        } else if (!seenAvailInVid.has(w)) {
+          seenAvailInVid.set(w, { videoId: v.id, title: v.title, segIdx: idx });
+        }
+      }
+    }
+
+    for (const [w, info] of seenPracticedInVid.entries()) {
+      if (!practicedMap.has(w)) practicedMap.set(w, []);
+      practicedMap.get(w).push(info);
+    }
+    for (const [w, info] of seenAvailInVid.entries()) {
+      if (!availableMap.has(w)) availableMap.set(w, []);
+      availableMap.get(w).push(info);
+    }
+  }
+
+  const items = [];
+  for (const [word, hsk] of Object.entries(sourceMap)) {
+    if (!hsk || hsk === "Non-HSK") continue;
+    const practicedIn = practicedMap.get(word) || [];
+    const availableIn = availableMap.get(word) || [];
+    const entry = manggoVocab[word] || null;
+    items.push({
+      word,
+      hsk,
+      practiced: practicedIn.length > 0,
+      practicedIn,
+      availableIn,
+      pinyin: entry?.pinyin || "",
+      han_viet: entry?.han_viet || "",
+      meaning: entry?.meaning || "",
+    });
+  }
+
+  items.sort((a, b) => {
+    const la = HSK_LEVEL_ORDER.indexOf(a.hsk);
+    const lb = HSK_LEVEL_ORDER.indexOf(b.hsk);
+    if (la !== lb) return la - lb;
+    if (a.practiced !== b.practiced) return a.practiced ? -1 : 1;
+    return b.availableIn.length - a.availableIn.length;
+  });
+
+  trackerItemsCache = items;
+  return items;
+}
+
+function buildTrackerCardHtml(it) {
+  const py = it.pinyin || getPinyin(it.word, true);
+  const detailParts = [
+    it.han_viet ? `[${it.han_viet.toUpperCase()}]` : "",
+    it.meaning || "Chưa có nghĩa trong file từ vựng",
+  ]
+    .filter(Boolean)
+    .join(" · ");
+
+  let sourcesHtml = "";
+  if (it.practicedIn.length) {
+    sourcesHtml = `<div class="tracker-sources">
+      ${it.practicedIn
+        .slice(0, 3)
+        .map(
+          (s) =>
+            `<button class="tracker-src-btn practiced" data-tr-vid="${escapeHtml(s.videoId)}" data-tr-seg="${s.segIdx}" title="Đã luyện ở ${escapeHtml(s.title)} (Câu #${s.segIdx + 1})">${escapeHtml(s.title)} · #${s.segIdx + 1}</button>`
+        )
+        .join("")}
+    </div>`;
+  } else if (it.availableIn.length) {
+    sourcesHtml = `<div class="tracker-sources">
+      ${it.availableIn
+        .slice(0, 2)
+        .map(
+          (s) =>
+            `<button class="tracker-src-btn" data-tr-vid="${escapeHtml(s.videoId)}" data-tr-seg="${s.segIdx}" title="Có trong video ${escapeHtml(s.title)} (chưa luyện câu #${s.segIdx + 1})">Có ở: ${escapeHtml(s.title)} · #${s.segIdx + 1}</button>`
+        )
+        .join("")}
+    </div>`;
+  }
+
+  return `<div class="hsk-word-card ${it.practiced ? "" : "is-new"}" title="Bấm vào thẻ để xem/ẩn nghĩa">
+    <div class="hsk-word-top">
+      <div>
+        <div class="hsk-word-text">${escapeHtml(it.word)}</div>
+        <div style="font-size:0.82rem; font-weight:700; color:var(--ink-500);">${escapeHtml(py)}</div>
+      </div>
+      <div style="display:flex; flex-direction:column; gap:4px; align-items:flex-end;">
+        <span class="tag-badge">${escapeHtml(it.hsk)}</span>
+        <span class="vchip-tag" style="color:${it.practiced ? "var(--olive)" : "var(--ink-500)"};">
+          ${it.practiced ? "Đã luyện" : "Chưa luyện"}
+        </span>
+      </div>
+    </div>
+    ${sourcesHtml}
+    <div class="hsk-word-meaning hidden">${escapeHtml(detailParts)}</div>
+    <div style="display:flex; justify-content:flex-end; margin-top:auto; padding-top:2px;">
+      <button class="btn btn-sm" data-tr-speak="${escapeHtml(it.word)}">Đọc</button>
+    </div>
+  </div>`;
+}
+
+function appendNextTrackerPage() {
+  const grid = $("#hsk-tracker-grid");
+  const nextSlice = trackerFiltered.slice(trackerRendered, trackerRendered + HSK_PAGE_SIZE);
+  if (!nextSlice.length) return;
+  const oldMore = grid.querySelector(".hsk-more-wrap");
+  if (oldMore) oldMore.remove();
+  grid.insertAdjacentHTML("beforeend", nextSlice.map(buildTrackerCardHtml).join(""));
+  trackerRendered += nextSlice.length;
+  const remaining = trackerFiltered.length - trackerRendered;
+  if (remaining > 0) {
+    grid.insertAdjacentHTML(
+      "beforeend",
+      `<div class="hsk-more-wrap" style="grid-column:1/-1; text-align:center; padding:8px 0;">
+        <button class="btn" data-tr-load-more="1">Hiện thêm ${Math.min(HSK_PAGE_SIZE, remaining)} từ (còn ${remaining} từ)</button>
+      </div>`
+    );
+  }
+}
+
+async function renderHskTracker(forceRefresh = false) {
+  const allItems = await buildGlobalHskTrackerData(forceRefresh);
+  const totalCount = allItems.length;
+  const practicedCount = allItems.filter((it) => it.practiced).length;
+  const unpracticedCount = totalCount - practicedCount;
+  const pct = totalCount ? ((practicedCount / totalCount) * 100).toFixed(1) : "0";
+
+  $("#tracker-progress-summary").textContent = `Đã luyện nghe: ${practicedCount.toLocaleString()} / ${totalCount.toLocaleString()} từ HSK 3.0`;
+  $("#tracker-progress-pct").textContent = `${pct}%`;
+  $("#tracker-progress-bar").style.width = `${Math.min(100, Number(pct))}%`;
+
+  $("#tracker-tab-practiced").textContent = `Đã luyện (${practicedCount.toLocaleString()})`;
+  $("#tracker-tab-unpracticed").textContent = `Chưa luyện (${unpracticedCount.toLocaleString()})`;
+  $("#tracker-tab-all").textContent = `Tất cả (${totalCount.toLocaleString()})`;
+
+  const statusItems = allItems.filter((it) => {
+    if (trackerStatus === "practiced") return it.practiced;
+    if (trackerStatus === "unpracticed") return !it.practiced;
+    return true;
+  });
+
+  const levelCounts = {};
+  for (const it of statusItems) {
+    levelCounts[it.hsk] = (levelCounts[it.hsk] || 0) + 1;
+  }
+  if (trackerLevel !== "ALL" && !levelCounts[trackerLevel]) {
+    trackerLevel = "ALL";
+  }
+
+  $("#tracker-level-filters").innerHTML = [
+    `<button class="toggle-chip ${trackerLevel === "ALL" ? "active" : ""}" data-tr-lvl="ALL">Tất cả (${statusItems.length.toLocaleString()})</button>`,
+    ...HSK_LEVEL_ORDER.filter((lvl) => levelCounts[lvl] > 0).map(
+      (lvl) =>
+        `<button class="toggle-chip ${trackerLevel === lvl ? "active" : ""}" data-tr-lvl="${lvl}">${lvl} (${levelCounts[lvl].toLocaleString()})</button>`
+    ),
+  ].join("");
+
+  const q = ($("#tracker-search").value || "").trim().toLowerCase();
+  trackerFiltered = statusItems.filter((it) => {
+    if (trackerLevel !== "ALL" && it.hsk !== trackerLevel) return false;
+    if (!q) return true;
+    return (
+      it.word.includes(q) ||
+      (it.meaning || "").toLowerCase().includes(q) ||
+      (it.pinyin || "").toLowerCase().includes(q) ||
+      it.practicedIn.some((s) => (s.title || "").toLowerCase().includes(q)) ||
+      it.availableIn.some((s) => (s.title || "").toLowerCase().includes(q))
+    );
+  });
+
+  const grid = $("#hsk-tracker-grid");
+  const empty = $("#hsk-tracker-empty");
+  grid.innerHTML = "";
+  trackerRendered = 0;
+
+  if (!trackerFiltered.length) {
+    empty.classList.remove("hidden");
+    return;
+  }
+  empty.classList.add("hidden");
+  appendNextTrackerPage();
+}
+
 /* ==================== GitHub Cloud Sync ==================== */
 function arrayBufferToBase64(buf) {
   const bytes = new Uint8Array(buf);
@@ -2053,6 +2282,79 @@ function bindEvents() {
   $("#btn-sync-check").addEventListener("click", checkRemoteSyncMeta);
   $("#btn-sync-push").addEventListener("click", pushToGitHub);
   $("#btn-sync-pull").addEventListener("click", pullFromGitHub);
+
+  // Global HSK 3.0 Tracker controls
+  let trackerSearchTimer = null;
+  $("#tracker-search").addEventListener("input", () => {
+    clearTimeout(trackerSearchTimer);
+    trackerSearchTimer = setTimeout(() => renderHskTracker(false), 140);
+  });
+  $$("[data-tracker-status]").forEach((btn) =>
+    btn.addEventListener("click", () => {
+      trackerStatus = btn.dataset.trackerStatus;
+      $$("[data-tracker-status]").forEach((b) =>
+        b.classList.toggle("active", b.dataset.trackerStatus === trackerStatus)
+      );
+      renderHskTracker(false);
+    })
+  );
+  $("#tracker-level-filters").addEventListener("click", (e) => {
+    const btn = e.target.closest("[data-tr-lvl]");
+    if (!btn) return;
+    trackerLevel = btn.dataset.trLvl;
+    renderHskTracker(false);
+  });
+  $("#hsk-tracker-grid").addEventListener("click", async (e) => {
+    if (e.target.closest("[data-tr-load-more]")) {
+      appendNextTrackerPage();
+      return;
+    }
+    const speakBtn = e.target.closest("[data-tr-speak]");
+    if (speakBtn) {
+      speakChinese(speakBtn.dataset.trSpeak);
+      return;
+    }
+    const srcBtn = e.target.closest("[data-tr-vid]");
+    if (srcBtn) {
+      const vidId = srcBtn.dataset.trVid;
+      const segIdx = Number(srcBtn.dataset.trSeg || 0);
+      await openStudio(vidId, "dictation");
+      selectSegment(segIdx, true);
+      return;
+    }
+    const card = e.target.closest(".hsk-word-card");
+    if (card) {
+      const m = card.querySelector(".hsk-word-meaning");
+      if (m) m.classList.toggle("hidden");
+    }
+  });
+  $("#btn-export-hsk-tracker").addEventListener("click", async () => {
+    const items = trackerFiltered.length ? trackerFiltered : await buildGlobalHskTrackerData(false);
+    if (!items.length) return;
+    const csv = [
+      "Word,HSK,Status,Videos,Pinyin,Meaning",
+      ...items.map((it) => {
+        const vids = it.practicedIn.map((s) => `${s.title} (#${s.segIdx + 1})`).join("; ");
+        return [
+          it.word,
+          it.hsk,
+          it.practiced ? "Đã luyện" : "Chưa luyện",
+          vids,
+          it.pinyin || getPinyin(it.word, true),
+          it.meaning,
+        ]
+          .map((x) => `"${String(x || "").replace(/"/g, '""')}"`)
+          .join(",");
+      }),
+    ].join("\n");
+    const blob = new Blob(["\uFEFF" + csv], { type: "text/csv;charset=utf-8" });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement("a");
+    a.href = url;
+    a.download = `hsk3-progress-${trackerStatus}.csv`;
+    a.click();
+    URL.revokeObjectURL(url);
+  });
 
   // Library HSK 3.0 Popup controls
   let libHskSearchTimer = null;

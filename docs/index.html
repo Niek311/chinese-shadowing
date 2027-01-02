@@ -4,7 +4,7 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
   <title>Shadowing &amp; Dictation</title>
-  <link rel="stylesheet" href="./styles.css?v=32" />
+  <link rel="stylesheet" href="./styles.css?v=34" />
   <script src="https://cdn.jsdelivr.net/npm/pinyin-pro@3.26.0/dist/index.js"></script>
 </head>
 <body>
@@ -49,6 +49,10 @@
       <button class="side-btn" data-view="mistakes" id="nav-mistakes">
         <svg class="ico ico-lg" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><line x1="12" y1="8" x2="12" y2="12"/><line x1="12" y1="16" x2="12.01" y2="16"/></svg>
         <span>Từ sai</span>
+      </button>
+      <button class="side-btn" data-view="hsk-tracker" id="nav-hsk-tracker">
+        <svg class="ico ico-lg" viewBox="0 0 24 24"><path d="M4 19.5A2.5 2.5 0 0 1 6.5 17H20"/><path d="M6.5 2H20v20H6.5A2.5 2.5 0 0 1 4 19.5v-15A2.5 2.5 0 0 1 6.5 2z"/></svg>
+        <span>HSK 3.0</span>
       </button>
     </aside>
 
@@ -383,6 +387,46 @@
           <p>Khi bạn luyện <strong>Nghe - Viết chính tả</strong>, các chữ nghe sai sẽ tự động được ghi lại tại đây để bạn ôn tập.</p>
         </div>
       </section>
+
+      <!-- VIEW 4: GLOBAL HSK 3.0 LISTENING TRACKER -->
+      <section id="view-hsk-tracker" class="view">
+        <div class="section-header">
+          <h1 class="section-heading">
+            <span class="heading-pill"></span>
+            <span>Tiến độ từ vựng HSK 3.0</span>
+          </h1>
+          <button class="btn btn-sm" id="btn-export-hsk-tracker">
+            <svg class="ico" viewBox="0 0 24 24"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></svg>
+            <span>Xuất CSV</span>
+          </button>
+        </div>
+
+        <div class="sketch-card" style="margin-bottom:16px;">
+          <div style="display:flex; justify-content:space-between; align-items:center; gap:10px; flex-wrap:wrap; margin-bottom:8px;">
+            <strong id="tracker-progress-summary" style="font-size:0.95rem;">Đang tải danh sách HSK 3.0...</strong>
+            <span id="tracker-progress-pct" class="tag-badge">0%</span>
+          </div>
+          <div class="progress-bar-wrap" style="margin-bottom:12px;">
+            <div id="tracker-progress-bar" class="progress-bar-fill" style="width:0%"></div>
+          </div>
+
+          <div class="hsk-toolbar">
+            <div style="display:flex; gap:6px; flex-wrap:wrap;">
+              <button class="toggle-chip active" data-tracker-status="practiced" id="tracker-tab-practiced">Đã luyện (0)</button>
+              <button class="toggle-chip" data-tracker-status="unpracticed" id="tracker-tab-unpracticed">Chưa luyện (0)</button>
+              <button class="toggle-chip" data-tracker-status="all" id="tracker-tab-all">Tất cả (0)</button>
+            </div>
+            <input type="text" id="tracker-search" class="form-control" placeholder="Tìm chữ, nghĩa, tên video..." style="width:220px; padding:5px 10px; font-size:0.84rem;" />
+          </div>
+          <div id="tracker-level-filters" class="hsk-level-filters"></div>
+        </div>
+
+        <div id="hsk-tracker-grid" class="hsk-vocab-grid"></div>
+        <div id="hsk-tracker-empty" class="empty-state hidden">
+          <h3>Không có từ nào phù hợp</h3>
+          <p>Hãy luyện chép chính tả các câu trong video để hệ thống ghi nhận những từ HSK 3.0 bạn đã luyện nghe qua.</p>
+        </div>
+      </section>
     </main>
   </div>
 
@@ -563,6 +607,6 @@
     </div>
   </div>
 
-  <script type="module" src="./app.js?v=33"></script>
+  <script type="module" src="./app.js?v=34"></script>
 </body>
 </html>
