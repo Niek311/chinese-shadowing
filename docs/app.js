@@ -600,6 +600,23 @@ async function renderLibrary() {
 async function openStudio(videoId, initialMode = "shadowing") {
   const video = await StudioDB.getVideo(videoId);
   if (!video) return;
+  // Auto-mark any previously checked sentences that still have errors (unless explicitly unmarked)
+  let migratedBookmarks = false;
+  for (const s of video.segments || []) {
+    if (
+      s.bookmarked === undefined &&
+      s.dictation_log &&
+      Array.isArray(s.dictation_log.chars) &&
+      s.dictation_log.chars.some((c) => !c.ok)
+    ) {
+      s.bookmarked = true;
+      migratedBookmarks = true;
+    }
+  }
+  if (migratedBookmarks) {
+    StudioDB.updateVideo(video).catch(() => {});
+  }
+
   currentVideo = video;
   activeSegIdx = 0;
   activeMode = initialMode;
@@ -1534,7 +1551,11 @@ async function checkDictation() {
     chars: charStatus.map((s) => ({ char: s.char, ok: s.ok, typed: s.typed })),
   };
   seg.dictation_done = allCorrect;
+  if (!allCorrect) {
+    seg.bookmarked = true;
+  }
   await StudioDB.updateVideo(currentVideo);
+  updateBookmarkUI();
   renderTranscript();
   renderDictationHistory();
   const doneCount = currentVideo.segments.filter((s) => s.dictation_done).length;
